@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "store.h"
 #include "installed-artwork.h"
+#include "name-order.h"
 #include "zip-reader.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -396,7 +397,7 @@ static uint32_t read_word(const uint8_t *value) {
 static int compare_asset_names(const void *left, const void *right) {
     const PackageFile *const *a = left;
     const PackageFile *const *b = right;
-    return strcmp((*a)->name, (*b)->name);
+    return compare_file_names((*a)->name, (*b)->name, false);
 }
 
 static bool valid_companions(const uint8_t header[512], const Package *app) {

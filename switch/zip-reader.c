@@ -1,4 +1,5 @@
 #include "zip-reader.h"
+#include "name-order.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -103,7 +104,7 @@ bool zip_extract(ZipReader *reader, const ZipEntry *entry, FILE *destination) {
 }
 
 static int entry_order(const void *a, const void *b) {
-    return strcasecmp(((const ZipEntry *)a)->name,((const ZipEntry *)b)->name);
+    return compare_file_names(((const ZipEntry *)a)->name, ((const ZipEntry *)b)->name, true);
 }
 
 static bool collect_members(ZipReader *reader, const Package *p, const char *launcher,

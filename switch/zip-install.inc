@@ -13,13 +13,13 @@ typedef struct {
 } Bundle;
 
 static int resource_order(const void *a, const void *b) {
-    return strcasecmp(((const Resource *)a)->name,((const Resource *)b)->name);
+    return compare_file_names(((const Resource *)a)->name, ((const Resource *)b)->name, true);
 }
 static Resource *resource_find(Resources *list, const char *name) {
     unsigned lo=0, hi=list->count;
     while (lo<hi) {
         unsigned mid=lo+(hi-lo)/2;
-        int cmp=strcasecmp(name,list->rows[mid].name);
+        int cmp=compare_file_names(name,list->rows[mid].name,true);
         if (!cmp) return &list->rows[mid];
         if (cmp<0) hi=mid; else lo=mid+1;
     }
