@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='store-self-update-') as name:
         binary=work/('test-'+kind)
         subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
             *(['-DIZ_STORE_STANDALONE'] if kind=='nro' else []),'-I'+str(module/'switch'),
-            module/'tests/self-update.c',*(module/'switch'/f for f in ['store.c','ui.c','download.c','installed-artwork.c']),
+            module/'tests/self-update.c',*(module/'switch'/f for f in ['store.c','ui.c','download.c','zip-reader.c','installed-artwork.c']),
             '-Wl,--wrap=github_download','-lssl','-lcrypto','-o',binary],check=True)
         subprocess.run([binary,sd],env={**os.environ,'STORE_TEST_RELEASE':str(release)},check=True)
         assert active.read_bytes()==program.read_bytes()

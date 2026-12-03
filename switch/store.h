@@ -14,7 +14,9 @@
 #define STORE_DIR "/iz2s/iz2s-cheese"
 #define MODULE_DIR "/iz2s/modules"
 #define STORE_MAX_CATALOGS 8
-#define STORE_COMMUNITY_CATALOG_URL "https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-new.tsv"
+#define STORE_COMMUNITY_REPO "dadadush/switch2-homebrew-catalog"
+#define STORE_COMMUNITY_CATALOG_DIR "https://raw.githubusercontent.com/" STORE_COMMUNITY_REPO "/main/catalog/"
+#define STORE_COMMUNITY_CATALOG_URL STORE_COMMUNITY_CATALOG_DIR "catalog-v4.tsv"
 #ifdef IZ_STORE_STANDALONE
 #define STORE_CATALOG_DIR "/switch/iz2s-cheese/catalog"
 #else
@@ -22,8 +24,9 @@
 #endif
 
 
-typedef enum { PACKAGE_IZM, PACKAGE_NRO, PACKAGE_IZM_NRO } PackageKind;
-typedef enum { NOT_INSTALLED, INSTALLED, UPDATE_AVAILABLE, EXTERNAL, UNAVAILABLE, SELF_ENTRY } InstallState;
+typedef enum { PACKAGE_IZM, PACKAGE_NRO, PACKAGE_IZM_NRO, PACKAGE_ZIP_NRO } PackageKind;
+typedef enum { NOT_INSTALLED, INSTALLED, UPDATE_AVAILABLE, EXTERNAL, UNAVAILABLE, SELF_ENTRY,
+               NEWER_INSTALLED, DIFFERENT_BUILD, REPAIR_AVAILABLE } InstallState;
 
 typedef struct {
     char name[80];
@@ -36,6 +39,8 @@ typedef struct {
     char description[480];
     char release_url[RELEASE_URL_MAX];
     char repository[RELEASE_URL_MAX];
+    uint64_t zip_bytes;
+    char zip_digest[65], zip_member[256];
     PackageKind kind;
     unsigned count;
     uint32_t owned;

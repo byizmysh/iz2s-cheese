@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='store-nro-icons-') as folder:
         'cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
         module / 'host-check.c',
         *(module / 'switch' / name for name in
-          ['store.c', 'ui.c', 'download.c', 'installed-artwork.c']),
+          ['store.c', 'ui.c', 'download.c', 'zip-reader.c', 'installed-artwork.c']),
         '-lssl', '-lcrypto', '-o', binary,
     ], check=True)
     sd = work / 'sd'

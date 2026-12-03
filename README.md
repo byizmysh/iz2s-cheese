@@ -46,19 +46,21 @@ Copy [`iz2s-cheese.nro`](https://github.com/byizmysh/iz2s-cheese/releases/latest
 
 ## Browse apps and choose catalogs
 
-On the main screen, press **A → Open community catalog** to browse the Switch 2 Homebrew Catalog. This uses the community [IZSTORE3 feed](https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-new.tsv).
+On a fresh installation, Cheese 0.9.0 automatically loads the Switch 2 Homebrew Catalog at startup. [IZSTORE4 feed](https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-v4.tsv)
 
-Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search. **ZL** switches between the full sidebar and the compact icon view.
+Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search and return to the category and app you were browsing. **ZL** switches between the full sidebar and the compact icon view.
 
-Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, and **Y** edits a custom URL. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
+Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, and **Y** edits a custom URL. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
 
-GitHub file links are converted to raw links. A repository link uses `main/catalog/catalog.tsv`. Cheese saves source addresses and enabled states on SD and carries over previously saved URLs when updating. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
+Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Open community catalog**. Other GitHub repository URLs use `main/catalog/catalog.tsv`. A link to a specific TSV selects that file. When upgrading, Cheese switches the enabled community catalog to IZSTORE4 after the first successful download. If the device is offline, it can still show the previous cache. Other saved catalog addresses and enabled states carry over. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
 
-Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Refresh** on the app list to update them. Each URL has its own offline cache. A failed refresh can still use that source's last valid copy.
+Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Refresh** to reload the list and keep the selected app in focus. Each URL has its own offline cache. A failed refresh can still use that source's last valid copy.
 
 Cheese shows one card per app ID. It prefers IZA on IZ2S and NRO on kaiHEN. If enabled catalogs offer the same build type, Cheese uses the first in the Catalogs list. The kaiHEN edition hides IZA-only apps.
 
 For a local catalog, place `catalog.tsv` and `artwork.bin` in `/iz2s/modules/iz2s-cheese/catalog/` for IZA or `/switch/iz2s-cheese/catalog/` for NRO. Enable **SD card** under **Catalogs**. A local catalog already on the card is opened automatically on a clean start.
+
+Open an app and choose **Install** to download and install it. **Updates** shows changes for apps installed through Cheese. For numbered releases, the update button shows both versions and Cheese blocks downgrades. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review the installed and catalog versions before choosing **Switch build**. Apps installed manually appear under **Installed** and can be updated through their original installer.
 
 ## Publish your own catalog
 
@@ -68,7 +70,7 @@ See the [catalog format](docs/catalog-format.md) to list IZA releases and their 
 
 ## Update IZ2S Cheese
 
-Open **Settings → Check for Cheese updates**. Cheese checks the latest stable release directly on GitHub and downloads the matching executable for IZ2S or kaiHEN. It verifies GitHub's published SHA-256 digest and keeps a copy of the previous executable. Reopen Cheese after updating. This check uses `api.github.com`. Your saved catalog addresses and caches carry over.
+Choose **Check for update** on the IZ2S Cheese app card or open **Settings → Check for Cheese updates**. Cheese checks the latest stable release directly on GitHub and downloads the matching executable for IZ2S or kaiHEN. It verifies GitHub's published SHA-256 digest and keeps a copy of the previous executable. Reopen Cheese after updating. This check uses `api.github.com`. Your saved catalog addresses and caches carry over.
 
 If your current IZA installation uses a separate `.izdata` engine, install the new `iz2s-cheese.iza` once through App library or copy it to the standard microSD path. Subsequent updates use the built-in updater.
 
@@ -76,7 +78,7 @@ If your current IZA installation uses a separate `.izdata` engine, install the n
 
 - **Cheese NRO.** The `.nro` contains the program, fonts and icons.
 - **Cheese IZA.** The `.iza` contains the executable, launcher metadata, shaders, fonts and icons. App library, microSD installation and the updater all use the same file.
-- **Other apps:** additional game data, BIOS, firmware or resources may be required as described by their authors. Catalog `file` rows can install IZA companion assets. Arbitrary folders, ZIP packages and NRO dependency trees are not supported by the current installer.
+- **Other apps** may require game data, BIOS or firmware supplied by the user. Cheese 0.9.0 prefers a standalone NRO. For ZIP-only releases, compatible catalogs can install the NRO and the resources in its folder together. Each download and each extracted file can be up to 512 MiB. [Catalog format](docs/catalog-format.md#list-a-zip-only-nro-release)
 
 Both editions contain their own application code. IZA uses SDK services for networking, TLS, the system keyboard and threads. Catalogs and artwork are published separately.
 
@@ -420,6 +422,61 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+</details>
+
+<details>
+<summary>miniz 3.1.2 (ZIP reader)</summary>
+
+```text
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright 2016 Martin Raiber
+All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
 ```
 
 </details>

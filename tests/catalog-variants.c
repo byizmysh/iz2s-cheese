@@ -78,6 +78,10 @@ int main(int argc,char **argv) {
         assert(view_touch(&settings_view, &store, 1130, 138) == TOGGLE_CATALOG);
         assert(view_input(&settings_view, &store, BTN_X) == ADD_CATALOG);
         assert(view_input(&settings_view, &store, BTN_Y) == EDIT_CATALOG);
+        assert(view_input(&settings_view, &store, BTN_R) == NO_JOB && settings_view.screen == CONFIRM_REMOVE_CATALOG);
+        assert(view_touch(&settings_view, &store, 730, 432) == NO_JOB && settings_view.screen == CATALOG_SETTINGS);
+        assert(view_touch(&settings_view, &store, 660, 685) == NO_JOB && settings_view.screen == CONFIRM_REMOVE_CATALOG);
+        assert(view_input(&settings_view, &store, BTN_A) == REMOVE_CATALOG && settings_view.screen == CATALOG_SETTINGS);
         assert(view_input(&settings_view, &store, BTN_DOWN) == NO_JOB);
         assert(view_input(&settings_view, &store, BTN_Y) == NO_JOB);
         assert(view_input(&settings_view, &store, BTN_B) == NO_JOB && settings_view.screen == SETTINGS);
@@ -94,6 +98,12 @@ int main(int argc,char **argv) {
         assert(view.count==4);
 #endif
         unsigned all = view.count;
+        assert(view_focus_app(&view,&store,"iz2s-cheese"));
+        assert(view_input(&view,&store,BTN_A) == NO_JOB && view.screen == DETAILS);
+        assert(view_touch(&view,&store,600,570) == CHECK_STORE_UPDATE);
+        view.screen = SETTINGS_RESULT;
+        assert(view_input(&view,&store,BTN_B) == NO_JOB && view.screen == DETAILS);
+        assert(view_input(&view,&store,BTN_B) == NO_JOB && view.screen == CATALOG);
         assert(view_input(&view,&store,BTN_ZR) == EDIT_SEARCH);
         assert(view_touch(&view,&store,900,60) == EDIT_SEARCH);
         assert(view_input(&view,&store,BTN_ZL) == NO_JOB && view.compact);
@@ -109,7 +119,22 @@ int main(int argc,char **argv) {
         assert(view.count == (kind == PACKAGE_NRO ? 0u : 1u));
         view_search(&view,&store,"no-such-app");
         assert(view.count == 0);
-        assert(view_input(&view,&store,BTN_B) == NO_JOB && !view.search[0] && view.count == all);
+        assert(view_input(&view,&store,BTN_B) == NO_JOB && !view.search[0] && view.count == 0 && view.filter == 1);
+        assert(view_touch(&view,&store,43,135) == NO_JOB && view.count == all);
+        assert(view_focus_app(&view,&store,"dual"));
+        view_search(&view,&store,"not-here");
+        App swap = store.apps[0]; store.apps[0] = store.apps[1]; store.apps[1] = swap;
+        assert(view_input(&view,&store,BTN_B) == NO_JOB && view.count == all);
+        assert(!strcmp(store.apps[view.visible[view.cursor]].package.id,"dual"));
+        swap = store.apps[0]; store.apps[0] = store.apps[1]; store.apps[1] = swap;
+        view_filter(&view,&store);
+        assert(view_focus_app(&view,&store,"dual") && !strcmp(store.apps[view.visible[view.cursor]].package.id,"dual"));
+        view.busy = view.cancellable = true;
+        strcpy(view.download_title,"Example");
+        assert(view_touch(&view,&store,670,475) == NO_JOB && view.minimized);
+        assert(view_touch(&view,&store,600,625) == NO_JOB && !view.minimized);
+        assert(view_touch(&view,&store,935,475) == CANCEL_DOWNLOAD);
+        view.busy = false;
         assert(view_input(&view,&store,BTN_B) == EXIT);
         uint32_t pixels[STORE_ICON_SIZE*STORE_ICON_SIZE];
         assert(store_read_artwork(&store,NULL)==4);

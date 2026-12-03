@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #define RELEASE_URL_MAX 512
+#define RELEASE_MAX_FILE_BYTES (512u * 1024u * 1024u)
 #define DOWNLOAD_MESSAGE 160
 
 typedef bool (*DownloadSink)(void *, const void *, size_t);

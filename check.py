@@ -1,30 +1,41 @@
 import hashlib
 import json
 import os
+import runpy
 from io import BytesIO
 from pathlib import Path
 import struct
 import subprocess
 import sys
+import zlib
 from tempfile import TemporaryDirectory
 from PIL import Image
 
 module = Path(__file__).resolve().parent
 output = Path(sys.argv[1])
 check_iza, check_nro = (value == '1' for value in sys.argv[2:])
+descriptor = json.loads((module / 'module.json').read_text())
+build_version = descriptor['version']
+version_label = f'Version {build_version}'.encode()
 
 if check_iza:
+    manifest = json.loads((module / 'switch/iza/app.json').read_text())
+    assert manifest['version'] == build_version == descriptor['moduleVersion']
     iza = (output / 'iz2s-cheese.iza').read_bytes()
     assert iza.startswith(b'IZSDAPP1')
     version, header_size, size, flags = struct.unpack_from('<4I', iza, 8)
     assert (version, header_size, size, flags) == (2, 512, len(iza), 1 | 1024)
     assert iza[24:72].rstrip(b'\0') == b'iz2s-cheese'
+    assert iza[72:136].rstrip(b'\0').decode() == descriptor['name']
     assert iza[160:168] == bytes(8) and iza[368:400] == bytes(32)
     art_offset, art_size = struct.unpack_from('<2I', iza, 176 + 16)
-    assert iza[art_offset:art_offset + 9] == b'IZSTOREA\0' and art_size > 600000
+    header, icons, compressed = struct.unpack_from('<8sII', iza, art_offset)
+    assert header == b'IZSTOREB' and icons == 0 and 16 + compressed < art_size <= 0x100000-1024
+    assert len(zlib.decompress(iza[art_offset+16:art_offset+16+compressed])) == 4*95*(1+60*63)
     offset, size = struct.unpack_from('<2I', iza, 176 + 16 * 10)
     assert offset >= 512 and size > 60000 and offset + size <= len(iza)
     native = iza[offset:offset + size]
+    assert version_label in native
     assert b'sslConnectionDoHandshake' in native and b'swkbdShow' in native
     assert b'sb4IZ2SCheeseEvent' not in native and b'sb4NativeServicesVersion' not in native
     assert b'IZSTORE2\napp\t' not in iza
@@ -36,6 +47,11 @@ if check_nro:
     assert nro[mod:mod+4] == b'MOD0' and b'OUN0\x02\0\0\0\x01\0\0\0' in nro[mod:mod+128]
     aset = struct.unpack_from('<I', nro, 24)[0]
     assert nro[aset:aset+4] == b'ASET'
+    nacp_offset, nacp_size = struct.unpack_from('<2Q', nro, aset+24)
+    nacp = nro[aset+nacp_offset:aset+nacp_offset+nacp_size]
+    assert nacp[:0x200].split(b'\0', 1)[0].decode() == descriptor['name']
+    assert nacp[0x3060:0x3070].rstrip(b'\0').decode() == build_version
+    assert version_label in nro[:aset]
     fs, size = struct.unpack_from('<2Q', nro, aset+40)
     romfs = nro[aset+fs:aset+fs+size]
     assert size and b'font.bin' in romfs and b'brand.rgba' in romfs
@@ -106,6 +122,7 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
 }
 ''')
     url = 'https://raw.githubusercontent.com/example/store-feed/main/catalog.tsv'
+    community = 'https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-v4.tsv'
     second_url = 'https://raw.githubusercontent.com/example/second-feed/main/catalog.tsv'
     source = work / 'feed.tsv'
     artwork = work / 'artwork.bin'
@@ -158,9 +175,10 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         sd.mkdir()
         subprocess.run([
             os.environ.get('CC', 'cc'), '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+            f'-DIZ_STORE_VERSION="{build_version}"',
             *(['-DIZ_STORE_STANDALONE'] if standalone else []),
             '-I' + str(module / 'switch'), module / 'host-check.c', mock,
-            *(module / 'switch' / name for name in ('store.c', 'ui.c', 'download.c', 'installed-artwork.c')),
+            *(module / 'switch' / name for name in ('store.c', 'ui.c', 'download.c', 'zip-reader.c', 'installed-artwork.c')),
             '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-lssl', '-lcrypto', '-o', binary,
         ], check=True)
 
@@ -179,6 +197,10 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         artwork.write_bytes(image_pack)
         assert not run('list')
         assert not (sd / 'iz2s').exists()
+        requests.write_text('')
+        run('open-catalogs')
+        assert requests.read_text().splitlines() == [community, community.rsplit('/',1)[0] + '/artwork.bin']
+        assert [line.split('\t')[0] for line in run('list').splitlines()] == app_ids
         assert f'{len(app_ids)} online entries, 1 thumbnail.' in run('fetch-list', url)
         cache_key = digest(url.encode())
         cache = sd / f'iz2s/iz2s-cheese/catalog-{cache_key}.tsv'
@@ -295,7 +317,38 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
             assert settings_file.read_text() == original_settings
             assert [line.split('\t')[0] for line in run('list').splitlines()] == updated_ids
 
-        community = 'https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-new.tsv'
+        # Upgrade the old preset only after a successful check of the new URL.
+        # An offline launch should still use the list cached under the old URL.
+        former = community.replace('catalog-v4.tsv', 'catalog-new.tsv')
+        old_settings = f'IZCATALOGS3\nsd-off\n3\t{former}\n0\t{second_url}\n'
+        settings_file.write_text(old_settings)
+        old_cache = settings_file.parent / ('catalog-' + digest(former.encode()) + '.tsv')
+        old_cache.write_text(former + '\n' + initial)
+        settings_file.with_name('catalog-' + digest(community.encode()) + '.tsv').unlink()
+        source.unlink()
+        requests.write_text('')
+        assert 'showing cached catalog' in run('open-catalogs', code=1)
+        assert requests.read_text().splitlines() == [community]
+        assert settings_file.read_text() == old_settings
+        assert [line.split('\t')[0] for line in run('list').splitlines()] == app_ids
+        source.write_text(updated_feed.replace('IZSTORE2', 'IZSTORE4'))
+        for legacy_config in (old_settings, f'IZCATALOGS1\nonline\n1\t{former}\n0\t{second_url}\n',
+                              f'IZCATALOGS3\nsd-off\n1\t{former}\n0\t{second_url}\n'):
+            settings_file.write_text(legacy_config)
+            requests.write_text('')
+            assert 'Catalog address updated' in run('open-catalogs')
+            assert requests.read_text().splitlines()[0] == community
+            assert settings_file.read_text() == old_settings.replace(former, community)
+        settings_file.write_text(f'IZCATALOGS3\nsd-off\n2\t{former}\n')
+        requests.write_text('')
+        run('open-catalogs')
+        assert not requests.read_text()
+        settings_file.write_text(f'IZCATALOGS3\nsd-off\n2\t{former}\n1\t{community}\n')
+        requests.write_text('')
+        run('open-catalogs')
+        assert requests.read_text().splitlines() == [community]
+        assert settings_file.read_text() == f'IZCATALOGS3\nsd-off\n3\t{community}\n'
+        source.write_text(f'IZREDIRECT1\t{second_url}\n')
         settings_file.write_text(f'IZCATALOGS1\nonline\n1\t{community}\n0\t{second_url}\n')
         second_source.write_text(updated_feed.replace('refresh-added', 'second-only'))
         requests.write_text('')
@@ -350,6 +403,44 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert icon >> 24 == 255 and icon & 255 >= 250
         (install_root / local_id / '.izcheese-icon.rgba').write_bytes(b'\x00\xff\x00\xff' * (96 * 96))
         assert run('icon', local_id).strip() == 'ff00ff00'
+        assert not run('updates')
+
+        # Exercise the actual install path on both editions with a valid Switch 2 NRO.
+        payload = bytearray(4096)
+        struct.pack_into('<I', payload, 4, 128)
+        payload[16:20] = b'NRO0'
+        payload[128:132] = b'MOD0'
+        struct.pack_into('<4sII', payload, 156, b'OUN0', 2, 1)
+
+        def numbered_feed(version, build):
+            payload[-1] = build
+            (release / 'program.nro').write_bytes(payload)
+            source.write_text(f'IZSTORE2\napp\ttest-nro\tnro\t{version}\tTest\tExample\tTools\tTest.\n'
+                              + file_row(payload, 'launcher.nro')
+                              + 'github\thttps://github.com/test/fixtures/releases/download/v1/program.nro\n')
+            run('fetch-list', url)
+
+        numbered_feed('v1.9', 1)
+        assert 'Installed v1.9' in run('install', 'test-nro')
+        numbered_feed('1.10.0', 2)
+        assert run('updates').strip() == 'test-nro'
+        assert 'Updated to 1.10.0' in run('install', 'test-nro')
+        nro_path = install_root / 'test-nro' / ('test-nro.nro' if standalone else 'launcher.nro')
+        installed_bytes = nro_path.read_bytes()
+        numbered_feed('v1.9', 1)
+        assert not run('updates') and run('installed').strip() == 'test-nro'
+        assert 'newer version' in run('raw-install', 'test-nro', code=1)
+        run('install', 'test-nro', code=3)
+        assert nro_path.read_bytes() == installed_bytes
+        for version, build in [('1.10', 3), ('1-beta', 4), ('0.2-beta', 5)]:
+            numbered_feed(version, build)
+            assert run('updates').strip() == 'test-nro'
+            assert run('install', 'test-nro').strip() == 'Installed ' + version
+            assert not run('updates') and nro_path.read_bytes() == payload
+        assert 'Removed' in run('remove', 'test-nro')
+
+        runpy.run_path(str(module / 'tests/zip_install_cases.py'))['verify'](
+            run, source, release, url, bytes(payload), install_root, standalone, cache.parent)
 
         source.write_text(mixed_nro + online_iza('1.0', {}))
         artwork.write_bytes(image_pack)
@@ -389,8 +480,12 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert 'Updated to 2.0' in run('raw-install', 'feed-iza')
         assert launcher.read_bytes() == (release / 'program.iza').read_bytes()
         assert all((app_dir / name).read_bytes() == data for name, data in resources.items())
+        (app_dir / last).unlink()
+        assert run('updates').strip() == 'feed-iza'
+        assert 'Restored 2.0' in run('install', 'feed-iza')
+        assert (app_dir / last).read_bytes() == resources[last] and not run('updates')
         assert 'Removed' in run('raw-remove', 'feed-iza')
         assert not launcher.exists() and not list(app_dir.glob('*.izdata'))
 
 
-print('Verified catalog migration on startup, redirect fallback, legacy source settings, mixed SD/online lists, thumbnails, per-source disable and online IZA install/rollback.')
+print('Verified catalog migration, redirects, thumbnails, IZA rollback, direct NRO priority and ZIP resource install/update/rollback/removal in both editions.')

@@ -7,6 +7,10 @@ static Store store;
 static Artwork artwork;
 static uint32_t frame[SCREEN_WIDTH * SCREEN_HEIGHT];
 
+static void cancel_extraction(void *flag, uint64_t done, uint64_t total) {
+    if (total && done > total / 2) atomic_store((atomic_bool *)flag,true);
+}
+
 static int picture(const char *directory, const char *name, View *view) {
     if (!artwork_open(&artwork, directory)) return 1;
     artwork_update(&artwork, directory, &store);
@@ -96,8 +100,9 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    if (!strcmp(command, "installed")) {
+    if (!strcmp(command, "installed") || !strcmp(command, "updates")) {
         view_input(&view, &store, BTN_R);
+        if (!strcmp(command, "updates")) view_input(&view, &store, BTN_R);
         for (unsigned i = 0; i < view.count; ++i)
             puts(store.apps[view.visible[i]].package.id);
         return 0;
@@ -158,7 +163,11 @@ int main(int argc, char **argv) {
             }
             if (action != INSTALL) return 3;
         }
-        result = store_install(&store,app,(Progress){0},message);
+        atomic_bool stop = false;
+        Progress progress = {0};
+        if (getenv("IZ_STORE_TEST_CANCEL_UNPACK"))
+            progress = (Progress){cancel_extraction,&stop,&stop};
+        result = store_install(&store,app,progress,message);
     } else if (!strcmp(command,"remove") || !strcmp(command,"raw-remove")) {
         if (strcmp(command,"raw-remove")) {
             view_input(&view,&store,BTN_X);

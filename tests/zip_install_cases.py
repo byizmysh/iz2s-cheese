@@ -1,0 +1,183 @@
+"""Integration cases shared by the IZ2S and standalone host builds in check.py."""
+import hashlib
+import os
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def verify(run, source, release, url, nro, install_root, standalone, settings_dir):
+    base = 'https://github.com/test/fixtures/releases/download/v1/'
+    archive = release / 'bundle.zip'
+    member = 'switch/demo/demo.nro'
+    live = install_root / 'demo'
+    active = live / ('demo.nro' if standalone else 'launcher.nro')
+    save = live / 'save.dat'
+
+    def wrap(resources, exe=nro):
+        with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as z:
+            z.writestr(member, exe)
+            for name, data in resources.items():
+                z.writestr('switch/demo/' + name, data)
+
+    def app(kind, version):
+        return f'app\tdemo\t{kind}\t{version}\tDemo\tAuthor\tTools\tTest.\n'
+
+    def zip_rows(version, exe=nro):
+        data = archive.read_bytes()
+        return (app('nro-zip', version) + f'file\t{len(exe)}\t{sha(exe)}\tlauncher.nro\n'
+                + f'zip\t{len(data)}\t{sha(data)}\t{member}\n' + f'github\t{base}bundle.zip\n')
+
+    def direct_rows(version, exe):
+        (release / 'demo.nro').write_bytes(exe)
+        return (app('nro', version) + f'file\t{len(exe)}\t{sha(exe)}\tlauncher.nro\n'
+                + f'github\t{base}demo.nro\n')
+
+    def fetch(rows, code=0):
+        source.write_text('IZSTORE4\n' + rows)
+        return run('fetch-list', url, code=code)
+
+    def clean():
+        assert not list(live.glob('.izstore-z*')) and not (live / '.izstore-member.tmp').exists()
+
+    exe2 = nro[:-2] + b'X2'
+    wrap({'res/help.txt': b'help', 'prefs.cfg': b'original', 'old.dat': b'obsolete'})
+    zipped, direct = zip_rows('1'), direct_rows('2', exe2)
+    for rows in (zipped + direct, direct + zipped):
+        fetch(rows)
+        assert len(run('list').splitlines()) == 1
+        assert 'Installed 2' in run('install', 'demo')
+        assert active.read_bytes() == exe2 and not (live / 'prefs.cfg').exists()
+        run('remove', 'demo')
+
+    # Preference also holds when direct NRO and ZIP come from different sources.
+    local = install_root / 'iz2s-cheese' / 'catalog' / 'catalog.tsv'
+    settings = settings_dir / 'settings.txt'
+    for on_sd, online in ((direct,zipped), (zipped,direct)):
+        local.write_text('IZSTORE4\n' + on_sd)
+        fetch(online)
+        settings.write_text('IZCATALOGS3\nsd-on\n1\t' + url + '\n')
+        assert run('list').strip().endswith('\t2')
+    local.unlink()
+    fetch(zipped)
+    run('install', 'demo')
+    assert active.read_bytes() == nro and (live / 'res/help.txt').read_bytes() == b'help'
+    save.write_bytes(b'user save')
+    (live / 'prefs.cfg').write_text('custom')
+    wrap({'res/help.txt': b'new help', 'prefs.cfg': b'new default', 'new.dat': b'new'})
+    fetch(zip_rows('2'))
+    assert run('updates').strip() == 'demo'
+    os.environ['IZ_STORE_TEST_CANCEL_UNPACK'] = '1'
+    try:
+        assert 'cancel' in run('install','demo',code=1).lower()
+    finally:
+        del os.environ['IZ_STORE_TEST_CANCEL_UNPACK']
+    assert (live / 'res/help.txt').read_bytes() == b'help' and not (live / 'new.dat').exists()
+    clean()
+    run('install', 'demo')
+    assert (live / 'res/help.txt').read_bytes() == b'new help' and (live / 'prefs.cfg').read_text() == 'custom'
+    assert not (live / 'old.dat').exists() and (live / 'new.dat').read_bytes() == b'new'
+    assert not run('updates')
+    clean()
+
+    # Simulate a reset between two renames, then open the catalog twice.
+    (live / '.izstore-zip.apply').write_text('1+\tnew.dat\n0+\tpartial.dat\n')
+    (live / 'new.dat').rename(live / '.izstore-z0.bak')
+    (live / 'new.dat').write_bytes(b'incomplete')
+    (live / 'partial.dat').write_bytes(b'partial')
+    run('list')
+    run('list')
+    assert (live / 'new.dat').read_bytes() == b'new' and not (live / 'partial.dat').exists()
+    clean()
+    for name in ('../escape', '/absolute', 'LaUnChEr.NrO/file', '.izstore-backup', 'res', 'RES/help.txt'):
+        wrap({'res/help.txt': b'changed', name: b'risky'})
+        fetch(zip_rows('3'))
+        run('raw-install', 'demo', code=1)
+        assert (live / 'res/help.txt').read_bytes() == b'new help' and active.read_bytes() == nro
+        clean()
+    wrap({'save.dat': b'incoming'})
+    fetch(zip_rows('3'))
+    assert 'already exists' in run('raw-install', 'demo', code=1)
+    assert save.read_bytes() == b'user save'
+    wrap({'res/help.txt': b'changed'})
+    good = zip_rows('3')
+    fetch(good.replace(sha(nro),'1'*64))
+    run('raw-install','demo',code=1)
+    fetch(good.replace(sha(archive.read_bytes()),'1'*64))
+    run('raw-install','demo',code=1)
+    assert active.read_bytes() == nro and (live / 'res/help.txt').read_bytes() == b'new help'
+    with ZipFile(archive,'w') as z:
+        z.writestr(member,nro)
+        z.writestr('switch/demo/res/help.txt',b'CRC fixture')
+    archive.write_bytes(archive.read_bytes().replace(b'CRC fixture',b'bad fixture',1))
+    fetch(zip_rows('3'))
+    assert 'extraction failed' in run('raw-install','demo',code=1)
+    assert (live / 'res/help.txt').read_bytes() == b'new help'
+    clean()
+    for kind in ('file','zip'):
+        fields = good.splitlines()
+        i = next(i for i, row in enumerate(fields) if row.startswith(kind+'\t'))
+        values = fields[i].split('\t')
+        for size in (512*1024*1024, 512*1024*1024+1):
+            values[1] = str(size)
+            fields[i] = '\t'.join(values)
+            fetch('\n'.join(fields)+'\n', code=int(size > 512*1024*1024))
+    # Switching distribution format keeps the existing receipt and user data consistent.
+    fetch(direct_rows('4',nro))
+    assert run('updates').strip() == 'demo'
+    run('install','demo')
+    assert active.read_bytes() == nro and not (live / 'new.dat').exists()
+    assert save.exists() and (live / 'prefs.cfg').read_text() == 'custom'
+    wrap({'sub/data': b'asset'})
+    fetch(zip_rows('5'))
+    run('install','demo')
+    assert (live / 'sub/data').read_bytes() == b'asset'
+    run('remove','demo')
+    assert not active.exists() and not (live / 'sub/data').exists() and save.exists()
+    assert (live / 'prefs.cfg').read_text() == 'custom'
+    clean()
+
+    # Exercise offline installation with a real publisher archive when provided.
+    external = os.environ.get('IZ_STORE_TEST_REAL_ZIP')
+    if external:
+        archive.write_bytes(Path(external).read_bytes())
+        with ZipFile(archive) as z:
+            member, = [name for name in z.namelist() if name.lower().endswith('.nro')]
+            executable = z.read(member)
+        rows = zip_rows('6',executable).split('github\t',1)[0]
+        payload = settings_dir / 'payloads' / 'demo' / sha(executable)
+        payload.mkdir(parents=True,exist_ok=True)
+        (payload / 'package.zip').write_bytes(archive.read_bytes())
+        local.write_text('IZSTORE4\n' + rows)
+        settings.write_text('IZCATALOGS3\nsd-on\n')
+        run('install','demo')
+        assert active.read_bytes() == executable
+        run('remove','demo')
+        local.unlink()
+
+    if standalone and os.environ.get('IZ_STORE_TEST_LARGE_ZIP'):
+        member = 'demo.nro'
+        chunk = bytes(1024*1024)
+        with ZipFile(archive,'w',compression=ZIP_DEFLATED,compresslevel=1) as z:
+            z.writestr(member,nro)
+            with z.open('large.dat','w') as asset:
+                for _ in range(512):
+                    asset.write(chunk)
+        fetch(zip_rows('7'))
+        run('install','demo')
+        assert (live/'large.dat').stat().st_size == 536870912
+        run('remove','demo')
+        assert not (live/'large.dat').exists()
+        with ZipFile(archive,'w',compression=ZIP_DEFLATED,compresslevel=1) as z:
+            z.writestr(member,nro)
+            with z.open('oversize.dat','w') as asset:
+                for _ in range(512):
+                    asset.write(chunk)
+                asset.write(b'x')
+        fetch(zip_rows('8'))
+        assert '512 MiB' in run('raw-install','demo',code=1)
+        assert not active.exists() and not (live/'oversize.dat').exists()
+        clean()

@@ -3,7 +3,7 @@
   "abi": 1,
   "id": "iz2s-cheese",
   "name": "IZ2S Cheese",
-  "version": "0.8.7",
+  "version": "0.9.0",
   "description": "Install Switch 2 homebrew from SD or GitHub",
   "icon": "assets/icon.png",
   "transition": "none",

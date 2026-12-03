@@ -1,8 +1,8 @@
 # Catalog format
 
-Save `catalog.tsv` as UTF-8, with one record per line, literal tabs between fields, and a final newline. The new header is `IZSTORE3`; Cheese 0.8.2 also reads `IZSTORE1` and `IZSTORE2`. There is no fixed application-count limit. Catalog records and filtered indices use dynamically allocated memory.
+Save the catalog as UTF-8, with one record per line, literal tabs between fields, and a final newline. Cheese 0.9.0 reads `IZSTORE1` through `IZSTORE4`. Use `IZSTORE4` for ZIP packages and keep the existing feed URL for older clients. There is no fixed application-count limit.
 
-With `IZSTORE3`, repeat the `app` group with the same ID once per build: one `iza` and one `nro`. Each build has its own version, `file` rows and `github` URL. Repeating the same ID and kind is invalid. Only one card is displayed: IZ2S prefers IZA when both exist, while kaiHEN selects NRO and hides IZA-only apps. Artwork remains one image per ID. The old `IZSTORE2` format continues to require unique IDs.
+With `IZSTORE3`, repeat the `app` group with the same ID once per build: one `iza` and one `nro`. Each build has its own version, `file` rows and `github` URL. Repeating the same ID and kind is invalid. Only one card is displayed. IZ2S prefers IZA for a new installation and keeps an existing NRO selectable for updates and removal. kaiHEN selects NRO and hides IZA-only apps. Artwork remains one image per ID. The old `IZSTORE2` format continues to require unique IDs.
 
 An online catalog can use a different TSV filename. To support Cheese 0.8.0–0.8.1 alongside 0.8.2 and later, publish the IZSTORE2 and IZSTORE3 feeds at separate URLs in the same folder so they can share artwork.
 
@@ -23,7 +23,25 @@ Cheese checks enabled online catalogs at launch and on refresh. It follows up to
 | `file` | Exact size in bytes, lowercase SHA-256, `launcher.iza` or `launcher.nro` |
 | `github` | Direct URL to the launcher in a tagged GitHub Release |
 
-Keep the records for each build together in this order. Different IZA/NRO apps can share an `IZSTORE2` catalog on Cheese 0.8.0+. Two builds of the same app require `IZSTORE3` and Cheese 0.8.2+. Files may be up to 128 MiB each. Keep the same ID across updates.
+Keep the records for each build together in this order. Different IZA/NRO apps can share an `IZSTORE2` catalog on Cheese 0.8.0+. Two builds of the same app require at least `IZSTORE3` and Cheese 0.8.2+. Cheese 0.9.0 accepts up to 536,870,912 bytes (512 MiB) for each NRO, IZA, IZA companion, ZIP download and individual expanded file. Catalogs for Cheese 0.8.7 and earlier must use files within 128 MiB. Keep the same ID across updates.
+
+### List a ZIP-only NRO release
+
+Publish a direct NRO whenever the upstream release contains one. For a ZIP-only release, select the Switch 2 NRO inside the archive and use the following records. Replace the sizes and digests with real values. The `file` row describes the expanded NRO. The `zip` row describes the complete download and gives the exact, case-sensitive path to the executable inside it.
+
+```text
+IZSTORE4
+app	demo	nro-zip	1.0	Demo	Publisher	Tools	A Switch 2 app.
+file	<nro-bytes>	<nro-sha256>	launcher.nro
+zip	<archive-bytes>	<archive-sha256>	switch/demo/demo.nro
+github	https://github.com/OWNER/REPO/releases/download/v1.0/demo.zip
+```
+
+In this example, `switch/demo/data/theme.bin` becomes `data/theme.bin` beside the installed executable. Cheese supports stored and deflated entries and verifies the archive, the extracted NRO and the entries’ CRCs. Use relative ASCII paths within the app folder. Dependencies that must be written elsewhere on the SD card require separate installation. For an offline feed, omit the `github` row and put `package.zip` in `/iz2s/iz2s-cheese/payloads/<id>/<nro-sha256>/`.
+
+If enabled catalogs list both forms under the same ID, the direct NRO wins regardless of catalog order. Cheese can offer an update when only the ZIP resources change. Updates and removal preserve user-created files and locally modified resources. An interrupted installation is recovered the next time Cheese opens the app catalog.
+
+The [SD Bench sample catalog](examples/sd-bench/catalog.tsv) uses the official 1.0.0 ZIP. To try it from SD, save the file as `catalog.tsv` in the catalog folder shown in Cheese and enable **Catalogs → SD card**.
 
 ### List an IZA release
 
@@ -67,4 +85,4 @@ Reserve `iz2s-cheese` for IZ2S Cheese itself. Use an official release URL of the
 
 ## Dependency limits
 
-Additional IZA `file` records are content-addressed companion assets installed beside `launcher.iza`. An NRO entry currently supports a single executable. The catalog is not a ZIP extractor or a general folder/package installer: it cannot recursively download a repository or place arbitrary dependency trees on SD. Keep external requirements explicit in the description rather than listing an incomplete package as a complete installation.
+Additional IZA `file` records are content-addressed companion assets installed beside `launcher.iza`. Use `nro` for a standalone executable and `nro-zip` for a ZIP-only release with app-local resources. List any external requirements in the description.

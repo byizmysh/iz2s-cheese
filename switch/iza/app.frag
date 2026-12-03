@@ -2,31 +2,23 @@
 layout(location=0) out vec4 outColor;
 layout(location=0) in vec2 storeUv;
 layout(set=0,binding=0,std430) readonly buffer AppControls { uint words[]; } ui;
-const ivec2 extent = ivec2(1280,720);
+const ivec2 extent = ivec2(1920,1080);
 
-uint readPixel(ivec2 position) {
-    ivec2 px = clamp(position, ivec2(0), extent-1);
-    return ui.words[0x80000u+uint(px.y*extent.x+px.x)];
-}
-
-vec3 rgb(uint pixel) {
-    return unpackUnorm4x8(pixel).rgb;
+vec3 readPixel(ivec2 position) {
+    ivec2 p = clamp(position,ivec2(0),extent-1);
+    uint offset = uint(p.y*extent.x + p.x)*3u;
+    uint word = 0x40000u + offset/4u;
+    uint shift = 8u*(offset%4u);
+    uint rgb = ui.words[word] >> shift;
+    if (shift > 8u) rgb |= ui.words[word+1u] << (32u-shift);
+    return unpackUnorm4x8(rgb).rgb;
 }
 
 void main() {
-    vec2 position = clamp(storeUv,0.0,1.0)*vec2(extent);
-    uint nearest = readPixel(ivec2(position));
-    vec3 color = rgb(nearest);
-    vec2 center = position-0.5;
-    ivec2 base = ivec2(floor(center));
-    uint a = readPixel(base);
-    uint b = readPixel(base+ivec2(1,0));
-    uint c = readPixel(base+ivec2(0,1));
-    uint d = readPixel(base+ivec2(1,1));
-    // All Store colors are opaque except the text marker (254).
-    if (((a & b & c & d) >> 24) == 254u) {
-        vec2 fraction = fract(center);
-        color = mix(mix(rgb(a),rgb(b),fraction.x),mix(rgb(c),rgb(d),fraction.x),fraction.y);
-    }
-    outColor = vec4(color,1.0);
+    vec2 sampleAt = clamp(storeUv,0.0,1.0)*vec2(extent) - 0.5;
+    ivec2 base = ivec2(floor(sampleAt));
+    vec2 f = fract(sampleAt);
+    vec3 top = mix(readPixel(base), readPixel(base+ivec2(1,0)), f.x);
+    vec3 bottom = mix(readPixel(base+ivec2(0,1)), readPixel(base+ivec2(1,1)), f.x);
+    outColor = vec4(mix(top,bottom,f.y),1.0);
 }

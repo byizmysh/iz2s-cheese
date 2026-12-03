@@ -47,7 +47,7 @@ def build(args):
              f'-DIZ_STORE_VERSION="{args.version}"', '-I', work, '-I', args.include,
              '-isystem', args.devkitpro / 'libounce/include']
     sources = [HERE / 'entry.c', HERE / 'entry.S', work / 'imports.S',
-               *(HERE.parent / name for name in ('main.c', 'store.c', 'ui.c', 'download.c', 'installed-artwork.c'))]
+               *(HERE.parent / name for name in ('main.c', 'store.c', 'ui.c', 'download.c', 'zip-reader.c', 'installed-artwork.c'))]
     objects = []
     for source in sources:
         obj = work / (source.name + '.o')

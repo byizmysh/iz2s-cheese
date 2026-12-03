@@ -91,8 +91,9 @@ int main(int argc,char **argv) {
     app->magic=0x414e5a49;app->version=7;app->bytes=sizeof module;app->data=calloc(1,4096);app->data_bytes=4096;
     app->controls=calloc(1,0x800000);app->controls_bytes=0x800000;
     app->write_file=write_report;app->buttons=buttons;app->request_exit=request_exit;
-    unsigned char *art=read_file(argv[2],&bytes);assert(bytes<0x200000-1024);
+    unsigned char *art=read_file(argv[2],&bytes);assert(bytes<=0x100000-1024);
     memcpy((char*)app->controls+1024,art,bytes);free(art);
+    memset((char*)app->controls+0x700000,0x5a,0x100000);
     assert(entry(NULL,IZ_NATIVE_INIT)==0xe870);
     missing="sslConnectionDoHandshake";
     assert(entry(app,IZ_NATIVE_INIT)==0xe872);assert(reports==1&&!strcmp(report,missing));
@@ -116,6 +117,7 @@ int main(int argc,char **argv) {
     worker(worker_arg);completed=1;assert(!entry(app,IZ_NATIVE_FRAME));
     assert(tls_open==1&&tls_close==1&&dns_calls==1&&sockets_closed==0);
     assert(!entry(app,IZ_NATIVE_STOP));assert(creates==joins&&joins==closes);
+    for(size_t i=0x700000;i<app->controls_bytes;++i)assert(((unsigned char*)app->controls)[i]==0x5a);
     free(app->data);free(app->controls);
     assert(!munmap(code,code_bytes));
     puts("ARM64 embedded executable: service discovery, worker context, repeated startup, cancellation, keyboard and socket/TLS cleanup PASS");

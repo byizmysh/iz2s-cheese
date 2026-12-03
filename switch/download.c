@@ -85,7 +85,7 @@ bool github_release_url(const char *url, const char *extension) {
     if (!suffix || suffix == file) return false;
     if (extension) return !strcasecmp(suffix + 1, extension);
     return !strcasecmp(suffix, ".nro") || !strcasecmp(suffix, ".iza") ||
-           !strcasecmp(suffix, ".izdata");
+           !strcasecmp(suffix, ".izdata") || !strcasecmp(suffix, ".zip");
 }
 
 typedef enum { RELEASE_GET, RELEASE_HEAD, CATALOG_GET, UPDATE_GET } Request;
@@ -430,7 +430,9 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
         return error_message(out, "Could not allocate a download buffer.");
     }
     reader->cancel = cancel;
-    reader->deadline = milliseconds() + (mode == RELEASE_GET ? 180000 : 25000);
+    unsigned timeout = 25000;
+    if (mode == RELEASE_GET) timeout = size > 128u * 1024u * 1024u ? 1200000 : 180000;
+    reader->deadline = milliseconds() + timeout;
     char location[LOCATION_MAX], host[64], port[6];
     strcpy(location, url);
     bool ok = false;
@@ -487,6 +489,7 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
 
 bool github_download(const char *url, uint64_t size, DownloadSink sink, void *context,
                      const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    if (!size || size > RELEASE_MAX_FILE_BYTES) return error_message(out, "File exceeds the 512 MiB limit or is empty.");
     return request_url(url, RELEASE_GET, size, sink, context, cancel, out);
 }
 

@@ -11,6 +11,7 @@
 #include <unistd.h>
 #ifdef IZ_STORE_MODULE
 #include "iza/native-state.h"
+#include "zip-reader.h"
 #endif
 
 #define SD_ROOT "sdmc:"
@@ -172,14 +173,16 @@ static bool start_task(Task *task, Thread *thread, View *view, const Store *stor
         view->count ? &store->apps[view->visible[view->cursor]] : NULL;
     atomic_store(&task->done, false);
     atomic_store(&task->cancel, false);
-    view->cancellable = (command == INSTALL || command == UPDATE_STORE) && task->app && task->app->package.release_url[0];
-    snprintf(view->source, sizeof view->source, "%s", view->cancellable ? task->app->package.release_url : "");
+    view->installing_zip = command == INSTALL && task->app && task->app->package.kind == PACKAGE_ZIP_NRO;
+    view->local_zip = view->installing_zip && !task->app->package.release_url[0];
+    view->cancellable = view->installing_zip || ((command == INSTALL || command == UPDATE_STORE) &&
+                        task->app && task->app->package.release_url[0]);
     snprintf(view->download_title, sizeof view->download_title, "%s", view->cancellable ? task->app->package.title : "");
     atomic_store(&task->percent, 0);
 #ifdef IZ_STORE_MODULE
-    Result result = threadCreate(thread, iz_store_worker, task, NULL, 0x10000, 0x32, -2);
+    Result result = threadCreate(thread, iz_store_worker, task, NULL, 0x40000, 0x32, -2);
 #else
-    Result result = threadCreate(thread, iz_store_run_task, task, NULL, 0x10000, 0x32, -2);
+    Result result = threadCreate(thread, iz_store_run_task, task, NULL, 0x40000, 0x32, -2);
 #endif
     if (R_SUCCEEDED(result)) {
         result = threadStart(thread);
@@ -247,7 +250,8 @@ static bool read_keyboard(View *view, const char *guide, const char *initial,
     return R_SUCCEEDED(rc);
 }
 
-static bool change_catalog_url(View *view, StoreSettings *settings, unsigned index) {
+static bool change_catalog_url(View *view, StoreSettings *settings, unsigned *row) {
+    unsigned index = *row;
     bool adding = index == settings->count;
     if (adding && settings->count == STORE_MAX_CATALOGS)
         return catalog_error(view, "Remove a saved catalog before adding another.");
@@ -256,9 +260,18 @@ static bool change_catalog_url(View *view, StoreSettings *settings, unsigned ind
                        adding ? "" : settings->sources[index].url, 500, input, sizeof input)) return false;
     if (!store_catalog_address(input, url) || !url[0])
         return catalog_error(view, "Use a GitHub catalog address or a local HTTP catalog URL.");
-    for (unsigned i = 0; i < settings->count; ++i)
-        if (i != index && !strcmp(settings->sources[i].url, url))
+    for (unsigned i = 0; i < settings->count; ++i) {
+        CatalogSource *saved = &settings->sources[i];
+        if (i != index && (!strcmp(saved->url, url) ||
+            (saved->community && !strcmp(url, STORE_COMMUNITY_CATALOG_URL)))) {
+            if (adding) {
+                saved->enabled = true;
+                *row = i;
+                return true;
+            }
             return catalog_error(view, "This catalog is already saved.");
+        }
+    }
     strcpy(settings->sources[index].url, url);
     if (adding) {
         settings->sources[index].enabled = true;
@@ -272,7 +285,7 @@ static bool configure_catalog(View *view, Command command) {
     unsigned row = view->catalog_row;
     if (command == ADD_CATALOG) {
         row = settings.count;
-        if (!change_catalog_url(view, &settings, row)) return false;
+        if (!change_catalog_url(view, &settings, &row)) return false;
     } else if (command == ENABLE_COMMUNITY) {
         row = store_community_catalog(&settings);
         if (row == settings.count) return false;
@@ -285,7 +298,7 @@ static bool configure_catalog(View *view, Command command) {
         if (command == TOGGLE_CATALOG) {
             source->enabled = !source->enabled;
         } else if (command == EDIT_CATALOG) {
-            if (!change_catalog_url(view, &settings, row)) return false;
+            if (!change_catalog_url(view, &settings, &row)) return false;
         } else {
             --settings.count;
             for (unsigned i = row; i < settings.count; ++i) settings.sources[i] = settings.sources[i + 1];
@@ -379,7 +392,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     if (view->busy && atomic_load(&task->done)) {
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
-        unsigned selected = view->count ? view->visible[view->cursor] : UINT_MAX;
+        const char *selected_id = view->count ? store->apps[view->visible[view->cursor]].package.id : NULL;
         bool app_action = task->command == INSTALL || task->command == UPDATE_STORE || task->command == REMOVE;
         bool changed = task->result_ready && task->command != CHECK_NETWORK;
         if (changed) session->active ^= 1u;
@@ -402,15 +415,10 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
             view->settings = task->settings;
             if (view->catalog_row > view->settings.count)
                 view->catalog_row = view->settings.count;
-            view->cursor = 0;
         }
         view_filter(view, store);
-        if (app_action && (view->screen == DETAILS || view->screen == REPOSITORY)) {
-            unsigned cursor = 0;
-            while (cursor < view->count && view->visible[cursor] != selected) ++cursor;
-            if (cursor < view->count) view->cursor = cursor;
-            else view->screen = CATALOG;
-        }
+        if (!view_focus_app(view,store,selected_id) && (view->screen == DETAILS || view->screen == REPOSITORY))
+            view->screen = CATALOG;
         if (task->command == CHECK_NETWORK || task->command == FETCH_LIST || task->command == CHECK_STORE_UPDATE ||
             task->command == STARTUP_CHECK || task->command == UPDATE_STORE) {
             view->screen = SETTINGS_RESULT;
@@ -474,19 +482,24 @@ static void close_session(Session *session) {
 }
 
 #ifdef IZ_STORE_MODULE
-enum { STORE_FRAME_OFFSET = 0x200000 };
+enum { STORE_FRAME_OFFSET = 0x100000 };
+_Static_assert(STORE_FRAME_OFFSET + SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(UiPixel) <= 0x700000,
+               "Frame overlaps the launcher's reserved control area");
 
 static bool hosted_artwork(Session *session, const IzNativeApp *app) {
     Artwork *artwork = &session->artwork;
     const unsigned char *start = (const unsigned char *)app->controls + 1024;
-    if (memcmp(start,"IZSTOREA",8)) return false;
-    session->art_count = start[8];
-    const unsigned char *fonts = start + 12;
-    const unsigned char *brand = fonts + sizeof artwork->fonts;
+    if (memcmp(start,"IZSTOREB",8)) return false;
+    uint32_t fonts_bytes;
+    memcpy(&session->art_count,start+8,4);
+    memcpy(&fonts_bytes,start+12,4);
+    if (session->art_count > 255 || fonts_bytes > STORE_FRAME_OFFSET-1024 ||
+        16 + fonts_bytes + sizeof artwork->brand + session->art_count * (48 + sizeof artwork->icons[0])
+            > STORE_FRAME_OFFSET-1024) return false;
+    const unsigned char *fonts = start + 16;
+    const unsigned char *brand = fonts + fonts_bytes;
     const unsigned char *records = brand + sizeof artwork->brand;
-    if (12 + sizeof artwork->fonts + sizeof artwork->brand +
-        session->art_count * (48 + sizeof artwork->icons[0]) > STORE_FRAME_OFFSET - 1024) return false;
-    memcpy(artwork->fonts, fonts, sizeof artwork->fonts);
+    if (!inflate_zlib(fonts,fonts_bytes,artwork->fonts,sizeof artwork->fonts)) return false;
     memcpy(artwork->brand, brand, sizeof artwork->brand);
     artwork->brand_loaded = true;
     session->art_records = records;
@@ -498,7 +511,7 @@ uint32_t iz_store_iza_event(IzNativeApp *app, uint32_t event) {
     Session *session = state->session;
     if (event == IZ_NATIVE_INIT) {
         if (!app->controls || !app->buttons || !app->request_exit ||
-            app->controls_bytes < STORE_FRAME_OFFSET + SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(uint32_t)) return 1;
+            app->controls_bytes < STORE_FRAME_OFFSET + SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(UiPixel)) return 1;
         session = calloc(1, sizeof *session);
         if (!session) return 1;
         if (!hosted_artwork(session, app)) { free(session); return 1; }
@@ -523,7 +536,7 @@ uint32_t iz_store_iza_event(IzNativeApp *app, uint32_t event) {
         if (!step(session, pressed)) app->request_exit(app);
     }
     if (session->dirty) {
-        uint32_t *pixels = (void *)((unsigned char *)app->controls + STORE_FRAME_OFFSET);
+        UiPixel *pixels = (void *)((unsigned char *)app->controls + STORE_FRAME_OFFSET);
         view_draw(pixels, SCREEN_WIDTH, &session->artwork, &session->catalogs[session->active], &session->view);
         session->dirty = false;
     }

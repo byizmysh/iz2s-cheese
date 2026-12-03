@@ -3,14 +3,17 @@
 
 #include "store.h"
 
-#define SCREEN_WIDTH 1280
-#define SCREEN_HEIGHT 720
+#define LAYOUT_WIDTH 1280
+#define LAYOUT_HEIGHT 720
+#define SCREEN_WIDTH 1920
+#define SCREEN_HEIGHT 1080
 #define ART_SIZE STORE_ICON_SIZE
 #define ART_CACHE_SIZE 16
 #define STORE_PAGE_SIZE 5
 #define BRAND_SIZE 56
-#define FONT_CELL_WIDTH 40
-#define FONT_CELL_HEIGHT 44
+#define BRAND_PIXELS 84
+#define FONT_CELL_WIDTH 60
+#define FONT_CELL_HEIGHT 63
 #define FONT_GLYPHS 95
 #define FONT_COUNT 4
 #define SEARCH_BYTES 96
@@ -22,14 +25,15 @@ typedef struct {
 
 typedef struct {
     Face fonts[FONT_COUNT];
-    uint32_t brand[BRAND_SIZE][BRAND_SIZE];
+    uint32_t brand[BRAND_PIXELS][BRAND_PIXELS];
     bool brand_loaded;
     uint32_t icons[ART_CACHE_SIZE][ART_SIZE * ART_SIZE];
     bool loaded[ART_CACHE_SIZE], used[ART_CACHE_SIZE];
     unsigned indices[ART_CACHE_SIZE];
 } Artwork;
 
-typedef enum { CATALOG, DETAILS, CONFIRM_REMOVE, SETTINGS, CONFIRM_COMPATIBILITY, CATALOG_SETTINGS, SETTINGS_RESULT, REPOSITORY, ABOUT } Screen;
+typedef enum { CATALOG, DETAILS, CONFIRM_REMOVE, SETTINGS, CONFIRM_COMPATIBILITY, CATALOG_SETTINGS,
+               SETTINGS_RESULT, REPOSITORY, ABOUT, CONFIRM_REMOVE_CATALOG } Screen;
 typedef enum {
     NO_JOB, REFRESH, INSTALL, UPDATE_STORE, REMOVE, EXIT, FETCH_LIST, CHECK_NETWORK,
     STARTUP_CHECK, CANCEL_DOWNLOAD, LOAD_CATALOG, OPEN_CATALOGS, CHECK_STORE_UPDATE,
@@ -55,9 +59,11 @@ typedef struct {
     unsigned *visible;
     size_t visible_capacity;
     bool busy, failure, compact, inside_iz2s, cancellable, minimized;
-    bool update_result;
+    bool update_result, installing_zip, local_zip;
+    bool update_from_details;
+    unsigned search_origin_filter, search_origin_cursor;
+    char search_origin_id[sizeof ((Package *)0)->id];
     char search[SEARCH_BYTES];
-    char source[RELEASE_URL_MAX];
     char download_title[64];
     unsigned percent;
     char message[STORE_MESSAGE];
@@ -72,9 +78,17 @@ bool artwork_open(Artwork *art, const char *folder);
 bool artwork_read_icon(const char *folder, const App *app, uint32_t *pixels);
 void artwork_update(Artwork *art, const char *folder, const Store *store);
 void view_filter(View *view, const Store *store);
+bool view_focus_app(View *view, const Store *store, const char *id);
 void view_search(View *view, const Store *store, const char *query);
 Command view_input(View *view, const Store *store, unsigned buttons);
 Command view_touch(View *view, const Store *store, int x, int y);
-void view_draw(uint32_t *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view);
+#ifdef IZ_STORE_MODULE
+// RGB24 fits the 1080p frame after the artwork in the launcher's 8 MiB buffer.
+typedef struct { uint8_t r, g, b; } UiPixel;
+_Static_assert(sizeof(UiPixel) == 3, "The IZA shader reads packed RGB24");
+#else
+typedef uint32_t UiPixel;
+#endif
+void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view);
 
 #endif

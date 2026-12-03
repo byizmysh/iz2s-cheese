@@ -14,19 +14,20 @@ with tempfile.TemporaryDirectory(prefix='cheese-variants-') as folder:
         subprocess.run(['cc','-std=c11','-O1','-g','-Wall','-Wextra','-Werror',
             '-fsanitize=address,undefined','-fno-omit-frame-pointer',
             *(['-DIZ_STORE_STANDALONE']if standalone else []),'-I'+str(module/'switch'),
-            module/'tests/catalog-variants.c',*(module/'switch'/n for n in ['store.c','ui.c','download.c','installed-artwork.c']),
+            module/'tests/catalog-variants.c',*(module/'switch'/n for n in ['store.c','ui.c','download.c','zip-reader.c','installed-artwork.c']),
             '-Wl,--wrap=github_latest_release','-lssl','-lcrypto','-o',binary],check=True)
         metadata=work/'release.json'
         def run(command,*args,code=0):
             r=subprocess.run([binary,command,sd,*args],env={**os.environ,'CHEESE_TEST_RELEASE_JSON':str(metadata)},text=True,capture_output=True)
             assert r.returncode==code,(command,r.stdout,r.stderr)
             return r.stdout
-        for address in [url,' \r\n'+url+'\r\n ',
-            'https://github.com/dadadush/switch2-homebrew-catalog',
-            'https://github.com/dadadush/switch2-homebrew-catalog/',
-            'https://github.com/dadadush/switch2-homebrew-catalog/blob/main/catalog/catalog.tsv']:
-            assert run('save-url',address)==url+'\nonline\n'
-            assert run('settings')==url+'\nonline\n'
+        modern = url.replace('/catalog.tsv','/catalog-v4.tsv')
+        repo = 'https://github.com/dadadush/switch2-homebrew-catalog'
+        for address, expected in [(repo,modern),(repo+'/',modern),(repo.replace('dadadush','Dadadush'),modern),
+                                 (modern,modern),(repo+'/blob/main/catalog/catalog.tsv',url),
+                                 (' \r\n'+url+'\r\n ',url),(url,url)]:
+            assert run('save-url',address)==expected+'\nonline\n'
+            assert run('settings')==expected+'\nonline\n'
         settings=sd/'iz2s/iz2s-cheese/settings.txt';original=settings.read_bytes()
         run('save-url','https://example.com/catalog.tsv',code=1);assert settings.read_bytes()==original
         settings.write_text(url+'\r\n'+'sd')
@@ -37,7 +38,8 @@ with tempfile.TemporaryDirectory(prefix='cheese-variants-') as folder:
         settings.with_name('settings.txt.bak').unlink()
         cache=settings.with_name('remote.tsv');cache.write_text(url+'\nIZSTORE2\n'+entry('cached','nro'))
         assert run('settings')==url+'\nonline\n'
-        settings.write_text(url+'\nsd\n')
+        # Exercise editing/removal on a custom source, alongside the built-in preset.
+        settings.write_text('https://raw.githubusercontent.com/test/custom/main/catalog.tsv\nsd\n')
         catalog=sd/('switch/iz2s-cheese/catalog'if standalone else 'iz2s/modules/iz2s-cheese/catalog');catalog.mkdir(parents=True)
         feed=('IZSTORE3\n'+entry('iz2s-cheese','iza')+entry('iz2s-cheese','nro')+
               entry('dual','nro')+entry('dual','iza')+entry('iza-only','iza')+entry('nro-only','nro'))

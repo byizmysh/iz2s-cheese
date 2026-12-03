@@ -7,7 +7,7 @@ with tempfile.TemporaryDirectory(prefix='store-catalog-size-') as folder:
     work = Path(folder); binary = work / 'check'
     subprocess.run(['cc','-std=c11','-O1','-g','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-omit-frame-pointer','-I'+str(module/'switch'),
-        module/'tests/catalog-size.c',*(module/'switch'/x for x in ['store.c','ui.c','download.c','installed-artwork.c']),
+        module/'tests/catalog-size.c',*(module/'switch'/x for x in ['store.c','ui.c','download.c','zip-reader.c','installed-artwork.c']),
         '-lssl','-lcrypto','-o',binary],check=True)
     for count, legacy in [(25, True), (33, True), (256, False), (1024, False)]:
         sd=work/'sd'; catalog=sd/'iz2s/modules/iz2s-cheese/catalog';catalog.mkdir(parents=True,exist_ok=True)
