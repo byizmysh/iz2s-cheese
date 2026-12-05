@@ -214,7 +214,17 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert artwork_cache.read_bytes() == url.encode() + b'\n' + image_pack
         assert run('artwork').strip() == '1'
         source.write_text('IZSTORE2\ninvalid\n')
-        assert 'Invalid list' in run('fetch-list', url, code=1)
+        assert 'Line 2' in run('fetch-list', url, code=1)
+        for ending in ('', '\r\n'):
+            source.write_text('\ufeff' + initial.rstrip('\n').replace('\n','\r\n') + ending)
+            run('fetch-list', url)
+            assert len(run('list').splitlines()) == len(app_ids)
+        source.write_text(initial)
+        run('fetch-list',url)
+        source.write_text(initial + 'x'*800)
+        assert 'Row too long' in run('fetch-list',url,code=1)
+        source.write_text(initial + '\x00')
+        assert 'zero byte' in run('fetch-list',url,code=1)
         assert cache.read_text() == url + '\n' + initial
         assert len(run('list').splitlines()) == len(app_ids)
         assert 'enable a source' in run('fetch-list', '', code=1)
@@ -382,7 +392,7 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert [line.split('\t')[0] for line in run('list').splitlines()] == [*updated_ids, local_id]
         assert run('artwork').strip() == '3'
         (active / 'catalog.tsv').write_text('invalid\n')
-        assert 'Some sources could not be refreshed' in run('refresh', code=1)
+        assert 'SD catalog. Line 1' in run('refresh', code=1)
         assert [line.split('\t')[0] for line in run('list').splitlines()] == updated_ids
         (active / 'catalog.tsv').write_text(local)
         settings_file.write_text(f'IZCATALOGS3\nsd-on\n0\t{url}\n0\t{second_url}\n')

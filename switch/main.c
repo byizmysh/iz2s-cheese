@@ -115,6 +115,10 @@ void iz_store_run_task(void *context) {
         task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings, mode, task->message);
         task->result_ready = true;
         refresh_apps(task->result);
+        if (task->current->update_checked && !store_show_update(task->result,&task->current->update)) {
+            task->ok = false;
+            snprintf(task->message,sizeof task->message,"Not enough memory to display the update.");
+        }
         network_status(task);
     } else if (task->command == FETCH_LIST || task->command == STARTUP_CHECK || task->command == CHECK_NETWORK) {
         network_status(task);
@@ -135,8 +139,13 @@ void iz_store_run_task(void *context) {
             snprintf(task->result->root, sizeof task->result->root, "%s", SD_ROOT);
             task->ok = store_fetch_list(task->result, &task->settings, task->message);
             refresh_apps(task->result);
+            if (task->current->update_checked) store_show_update(task->result,&task->current->update);
             if (task->command == STARTUP_CHECK) write_report(task, task->message);
         }
+    } else if (task->command == AUTO_UPDATE_CHECK) {
+        store_clear(task->result);
+        strcpy(task->result->root,task->current->root);
+        task->ok = store_check_update(task->result,task->message);
     } else if (task->command == CHECK_STORE_UPDATE) {
         task->ok = store_clone(task->result, task->current);
         if (task->ok) task->ok = store_check_update(task->result, task->message);
@@ -152,9 +161,11 @@ void iz_store_run_task(void *context) {
                 atomic_store(&task->done, true); return;
             }
         task->result_ready = true;
-        if (task->command == UPDATE_STORE && task->current->update_checked)
+        if (task->command == UPDATE_STORE && task->current->update_checked) {
             store_refresh(task->result, &task->result->update);
-        else {
+            if (task->ok) task->result->update.state = SELF_ENTRY;
+            store_show_update(task->result,&task->result->update);
+        } else {
             unsigned index = (unsigned)(task->app - task->current->apps);
             store_refresh(task->result, &task->result->apps[index]);
         }
@@ -188,6 +199,7 @@ static bool start_task(Task *task, Thread *thread, View *view, const Store *stor
         result = threadStart(thread);
         if (R_FAILED(result)) threadClose(thread);
     }
+    if (command == AUTO_UPDATE_CHECK) return R_SUCCEEDED(result);
     view->busy = R_SUCCEEDED(result);
     view->failure = R_FAILED(result);
     view->percent = 0;
@@ -283,7 +295,17 @@ static bool change_catalog_url(View *view, StoreSettings *settings, unsigned *ro
 static bool configure_catalog(View *view, Command command) {
     StoreSettings settings = view->settings;
     unsigned row = view->catalog_row;
-    if (command == ADD_CATALOG) {
+    if (command == APPLY_CATALOGS) {
+        if (!apply_catalog_settings(view,&settings)) return false;
+        view->catalogs_dirty = false;
+        view->screen = view->catalogs_back;
+        return true;
+    }
+    if (command == ONLY_CATALOG) {
+        for (unsigned i = 0; i < settings.count; ++i)
+            settings.sources[i].enabled = i == row;
+        settings.sd_enabled = row == settings.count;
+    } else if (command == ADD_CATALOG) {
         row = settings.count;
         if (!change_catalog_url(view, &settings, &row)) return false;
     } else if (command == ENABLE_COMMUNITY) {
@@ -305,9 +327,12 @@ static bool configure_catalog(View *view, Command command) {
             if (row && row == settings.count) --row;
         }
     }
-    if (!apply_catalog_settings(view, &settings)) return false;
+    if (command == ENABLE_COMMUNITY) return apply_catalog_settings(view,&settings);
+    view->settings = settings;
     view->catalog_row = row;
-    return true;
+    view->catalogs_dirty = true;
+    view->message[0] = 0;
+    return false;
 }
 
 typedef struct Session {
@@ -318,6 +343,8 @@ typedef struct Session {
     Artwork artwork;
     unsigned active;
     bool touched, check_on_start, dirty;
+    bool checking_release, show_release;
+    Command pending;
     const unsigned char *art_records;
     unsigned art_count;
     unsigned cache_next;
@@ -389,7 +416,24 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     Task *task = &session->task;
     Store *catalogs = session->catalogs;
     Store *store = &catalogs[session->active];
-    if (view->busy && atomic_load(&task->done)) {
+    /* Serialize network operations, but allow browsing while GitHub responds. */
+    if (session->checking_release && atomic_load(&task->done)) {
+        threadWaitForExit(&session->thread);
+        threadClose(&session->thread);
+        session->checking_release = false;
+        if (task->ok) {
+            store->update = task->result->update;
+            store->update_checked = true;
+            session->show_release = true;
+        }
+        if (session->pending != NO_JOB) {
+            view->busy = false;
+            start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],session->pending);
+            session->pending = NO_JOB;
+        }
+        session->dirty = true;
+    }
+    if (!session->checking_release && view->busy && atomic_load(&task->done)) {
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
         const char *selected_id = view->count ? store->apps[view->visible[view->cursor]].package.id : NULL;
@@ -397,6 +441,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         bool changed = task->result_ready && task->command != CHECK_NETWORK;
         if (changed) session->active ^= 1u;
         store = &catalogs[session->active];
+        if (changed && task->command == CHECK_STORE_UPDATE) session->show_release = true;
         if (changed && !app_action) reset_artwork(session);
         if (changed && app_action && task->command != UPDATE_STORE) {
             int slot = artwork_slot(&session->artwork, (unsigned)(task->app - task->current->apps));
@@ -431,7 +476,22 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
             session->check_on_start = false;
             view->screen = SETTINGS;
             start_task(task, &session->thread, view, store, &catalogs[session->active ^ 1u], STARTUP_CHECK);
+        } else if (task->command == OPEN_CATALOGS && store_enabled_online_catalogs(&view->settings) &&
+                   store_can_check_automatically(store)) {
+            session->checking_release = start_task(task,&session->thread,view,store,
+                                                    &catalogs[session->active ^ 1u],AUTO_UPDATE_CHECK);
         }
+        session->dirty = true;
+    }
+    /* Keep a confirmed action bound to the exact card the user saw. */
+    if (!view->busy && session->show_release && (view->screen == CATALOG || view->screen == SETTINGS)) {
+        char selected[sizeof ((Package *)0)->id] = "";
+        if (view->count) strcpy(selected,store->apps[view->visible[view->cursor]].package.id);
+        if (store->update_checked && store_show_update(store,&store->update)) {
+            view_filter(view,store);
+            view_focus_app(view,store,selected);
+        }
+        session->show_release = false;
         session->dirty = true;
     }
     unsigned percent = atomic_load(&task->percent);
@@ -454,10 +514,16 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         command = NO_JOB;
     }
     if (command == ADD_CATALOG || command == EDIT_CATALOG || command == TOGGLE_CATALOG ||
-        command == REMOVE_CATALOG || command == ENABLE_COMMUNITY)
+        command == REMOVE_CATALOG || command == ENABLE_COMMUNITY ||
+        command == ONLY_CATALOG || command == APPLY_CATALOGS)
         command = configure_catalog(view, command) ? LOAD_CATALOG : NO_JOB;
-    if (command != NO_JOB && !view->busy)
-        start_task(task, &session->thread, view, store, &catalogs[session->active ^ 1u], command);
+    if (command != NO_JOB && !view->busy) {
+        if (session->checking_release) {
+            session->pending = command;
+            view->busy = true;
+            strcpy(view->message,"Finishing the Cheese update check...");
+        } else start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],command);
+    }
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
     session->touched = touching;
     load_artwork(session, store);
@@ -472,7 +538,7 @@ static bool step(Session *session, unsigned pressed) {
 }
 
 static void close_session(Session *session) {
-    if (session->view.busy) {
+    if (session->view.busy || session->checking_release) {
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
         session->view.busy = false;
@@ -521,7 +587,7 @@ uint32_t iz_store_iza_event(IzNativeApp *app, uint32_t event) {
         open_session(session, true);
     } else if (!session) return 0;
     else if (event == IZ_NATIVE_STOP) {
-        if (session->view.busy && !atomic_load(&session->task.done)) {
+        if ((session->view.busy || session->checking_release) && !atomic_load(&session->task.done)) {
             atomic_store(&session->task.cancel, true);
             return IZ_NATIVE_STOP_PENDING;
         }
@@ -552,7 +618,10 @@ int main(int argc, char **argv) {
     bool have_romfs = R_SUCCEEDED(result);
     Framebuffer framebuffer = {0};
     bool have_framebuffer = false;
-    if (have_romfs && artwork_open(&session.artwork, "romfs:")) {
+    bool loaded = have_romfs && artwork_open(&session.artwork, "romfs:");
+    /* RomFS holds the running NRO open. All embedded assets are now in RAM. */
+    if (have_romfs) romfsExit();
+    if (loaded) {
         result = framebufferCreate(&framebuffer, nwindowGetDefault(), SCREEN_WIDTH, SCREEN_HEIGHT, PIXEL_FORMAT_RGBA_8888, 2);
         have_framebuffer = R_SUCCEEDED(result);
         if (have_framebuffer) result = framebufferMakeLinear(&framebuffer);
@@ -579,7 +648,6 @@ int main(int argc, char **argv) {
         close_session(&session);
     }
     if (have_framebuffer) framebufferClose(&framebuffer);
-    if (have_romfs) romfsExit();
     if (mounted) fsdevUnmountDevice("sdmc");
     return R_FAILED(result) ? 1 : 0;
 }

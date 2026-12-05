@@ -5,7 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 static Store store;
-static bool damage;
+static bool damage, fail_activation;
+int __real_rename(const char *, const char *);
+int __wrap_rename(const char *from,const char *to) {
+    if (fail_activation && strstr(from,".tmp") &&
+        (strstr(to,"/launcher.iza") || strstr(to,"/iz2s-cheese.nro"))) {
+        fail_activation=false;
+        return -1;
+    }
+    return __real_rename(from,to);
+}
 static unsigned downloads;
 bool __wrap_github_download(const char *url,uint64_t size,DownloadSink sink,void *context,
                            const atomic_bool *cancel,char out[DOWNLOAD_MESSAGE]) {
@@ -48,6 +57,9 @@ int main(int argc,char **argv) {
     assert(!store_remove(&store,app,message));
     damage=true;assert(!store_install(&store,app,(Progress){0},message));assert(strstr(message,"SHA-256"));
     damage=false;atomic_bool cancel=true;assert(!store_install(&store,app,(Progress){.cancel=&cancel},message));
+    fail_activation=true;
+    assert(!store_install(&store,app,(Progress){0},message));
+    assert(!fail_activation && strstr(message,"Restored"));
     unsigned before=downloads;
     assert(store_install(&store,app,(Progress){0},message));assert(strstr(message,"Reopen IZ2S Cheese"));
     assert(downloads==before+1);

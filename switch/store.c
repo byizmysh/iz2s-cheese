@@ -206,10 +206,6 @@ static bool zip_line(Package *app, char *line) {
     return field(app->zip_member,sizeof app->zip_member,fields[2]);
 }
 
-static bool complete_package(const Package *p) {
-    return p->count && (p->kind != PACKAGE_ZIP_NRO || p->zip_bytes);
-}
-
 static bool trim_line(char line[768]) {
     char *end = strchr(line, '\n');
     if (!end) return false;
@@ -229,46 +225,109 @@ static bool preferred_kind(PackageKind kind) {
 #endif
 }
 
-static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool receipt) {
+static bool catalog_error_at(char *out, unsigned line, const char *reason) {
+    if (out) snprintf(out, STORE_MESSAGE, "Line %u: %s", line, reason);
+    return false;
+}
+
+/* Keep receipts strict so an interrupted write cannot look complete. */
+static int catalog_line(FILE *file, char line[768], unsigned number, bool receipt, char *out) {
+    size_t used = 0;
+    int ch;
+    while ((ch = fgetc(file)) != EOF && ch != '\n') {
+        if (!ch || used == 767) {
+            catalog_error_at(out, number, ch ? "Row too long." : "Unexpected zero byte.");
+            return -1;
+        }
+        line[used++] = (char)ch;
+    }
+    if (ch == EOF) {
+        if (ferror(file) || (receipt && used)) {
+            catalog_error_at(out, number, "Could not read the complete row.");
+            return -1;
+        }
+        if (!used) return 0;
+    }
+    if (used && line[used-1] == '\r') --used;
+    line[used] = 0;
+    if (number == 1 && !receipt && !strncmp(line,"\xef\xbb\xbf",3))
+        memmove(line,line+3,used-2);
+    return 1;
+}
+
+static const char *missing_row(const Package *p, bool remote) {
+    if (!p->count) return "Missing file row.";
+    if (p->kind == PACKAGE_ZIP_NRO && !p->zip_bytes) return "Missing zip row.";
+    if (remote && !p->release_url[0]) return "Missing GitHub download URL.";
+    return NULL;
+}
+
+static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool receipt,
+                  bool remote, char *out) {
     char line[768];
     *count = 0;
-    if (!fgets(line, sizeof line, file) || !trim_line(line)) return false;
+    if (catalog_line(file,line,1,receipt,out) != 1)
+        return catalog_error_at(out,1,"Missing or unreadable catalog header.");
     bool zip_catalog = !receipt && !strcmp(line,"IZSTORE4");
     bool variants = zip_catalog || (!receipt && !strcmp(line, "IZSTORE3"));
     bool online_catalog = variants || (!receipt && !strcmp(line, "IZSTORE2"));
-    if (!online_catalog && strcmp(line, signature)) return false;
-    while (fgets(line, sizeof line, file)) {
-        if (!trim_line(line)) return false;
+    if (!online_catalog && strcmp(line, signature))
+        return catalog_error_at(out,1,"Unsupported catalog format. Expected IZSTORE1 through IZSTORE4.");
+    unsigned number = 1, app_row = 1;
+    int status;
+    while ((status = catalog_line(file,line,++number,receipt,out)) == 1) {
+        if (!line[0] && !receipt) continue;
         if (!strncmp(line, "app\t", 4)) {
-            if (*count == limit || (*count && !complete_package(&apps[*count - 1].package))) return false;
+            if (*count == limit) return catalog_error_at(out,number,"Unexpected extra app.");
+            if (*count) {
+                const char *missing = missing_row(&apps[*count-1].package,remote);
+                if (missing) return catalog_error_at(out,app_row,missing);
+            }
+            app_row = number;
             App *app = &apps[*count];
             memset(app, 0, sizeof *app);
             app->icon = (int)*count;
-            if (!app_line(&app->package, line + 4)) return false;
-            if (app->package.kind == PACKAGE_ZIP_NRO && !zip_catalog && !receipt) return false;
+            if (!app_line(&app->package, line + 4))
+                return catalog_error_at(out,number,"Invalid app ID, type or fields. Use eight tab-separated columns.");
+            if (app->package.kind == PACKAGE_ZIP_NRO && !zip_catalog && !receipt)
+                return catalog_error_at(out,number,"ZIP packages require IZSTORE4.");
             for (unsigned i = 0; i < *count; ++i)
                 if (!strcmp(apps[i].package.id, app->package.id) &&
                     (!variants || apps[i].package.kind == app->package.kind ||
-                     apps[i].package.kind == PACKAGE_IZM_NRO || app->package.kind == PACKAGE_IZM_NRO)) return false;
+                     apps[i].package.kind == PACKAGE_IZM_NRO || app->package.kind == PACKAGE_IZM_NRO))
+                    return catalog_error_at(out,number,"Duplicate app ID and build type.");
             ++*count;
-        } else {
-            if (!*count) return false;
-            Package *package = &apps[*count - 1].package;
-            if ((zip_catalog || receipt) && !strncmp(line,"zip\t",4)) {
-                if (!zip_line(package,line+4)) return false;
-            } else if (online_catalog && !strncmp(line, "repository\t", 11)) {
-                if (package->repository[0] || !repository_url(line + 11)) return false;
-                strcpy(package->repository, line + 11);
-            } else if (online_catalog && !strncmp(line, "github\t", 7)) {
-                if (package->kind == PACKAGE_IZM_NRO || !package->count || package->release_url[0] ||
-                    !github_release_url(line + 7, package->kind == PACKAGE_ZIP_NRO ? "zip" : store_extension(package->kind))) return false;
-                strcpy(package->release_url, line + 7);
-            } else if (strncmp(line, "file\t", 5) || !file_line(package, line + 5, receipt)) return false;
+            continue;
         }
+        if (!*count) return catalog_error_at(out,number,"Expected an app row.");
+        Package *package = &apps[*count - 1].package;
+        if ((zip_catalog || receipt) && !strncmp(line,"zip\t",4)) {
+            if (!zip_line(package,line+4))
+                return catalog_error_at(out,number,"Invalid ZIP size, SHA-256 or NRO path.");
+        } else if (online_catalog && !strncmp(line, "repository\t", 11)) {
+            if (package->repository[0] || !repository_url(line + 11))
+                return catalog_error_at(out,number,"Invalid or repeated repository URL.");
+            strcpy(package->repository, line + 11);
+        } else if (online_catalog && !strncmp(line, "github\t", 7)) {
+            if (package->kind == PACKAGE_IZM_NRO || !package->count || package->release_url[0] ||
+                !github_release_url(line + 7, package->kind == PACKAGE_ZIP_NRO ? "zip" : store_extension(package->kind)))
+                return catalog_error_at(out,number,"Expected a single GitHub release URL after the file row.");
+            strcpy(package->release_url, line + 7);
+        } else if (!strncmp(line,"file\t",5)) {
+            const char *size = line+5;
+            size_t digits = strspn(size,"0123456789");
+            if (!digits || digits > 9 || size[digits]!='\t' || !strtoull(size,NULL,10) ||
+                strtoull(size,NULL,10)>RELEASE_MAX_FILE_BYTES)
+                return catalog_error_at(out,number,"Invalid file size. Use bytes, up to 512 MiB.");
+            if (!file_line(package, line + 5, receipt))
+                return catalog_error_at(out,number,"Invalid file row. Check SHA-256, filename and column count.");
+        } else return catalog_error_at(out,number,"Unknown row. Check the record type and tab separators.");
     }
-    if (!feof(file) || ferror(file) || !*count || !complete_package(&apps[*count - 1].package) ||
-        (receipt && !(apps[0].package.owned & 1u))) return false;
-    return true;
+    if (status < 0) return false;
+    if (!*count) return catalog_error_at(out,number,"Catalog has no apps.");
+    const char *missing = missing_row(&apps[*count-1].package,remote);
+    if (missing) return catalog_error_at(out,app_row,missing);
+    return !receipt || (apps[0].package.owned & 1u);
 }
 
 void store_clear(Store *store) {
@@ -288,22 +347,24 @@ bool store_clone(Store *target, const Store *source) {
 }
 
 /* Count validated record boundaries before allocating. No app-count ceiling. */
-static bool parse_list(FILE *file, App **apps, unsigned *count) {
+static bool parse_list(FILE *file, App **apps, unsigned *count, bool remote, char *out) {
     long start = ftell(file);
-    char line[768]; size_t capacity = 0;
-    if (start < 0) return false;
-    while (fgets(line, sizeof line, file)) {
-        if (!trim_line(line)) return false;
-        if (!strncmp(line, "app\t", 4)) {
-            if (capacity == UINT_MAX || capacity >= SIZE_MAX / sizeof(App)) return false;
-            ++capacity;
-        }
+    char line[768];
+    size_t capacity = 0;
+    unsigned number = 0;
+    int status;
+    while ((status = catalog_line(file,line,++number,false,out)) == 1) {
+        if (strncmp(line,"app\t",4)) continue;
+        if (capacity == UINT_MAX || capacity >= SIZE_MAX / sizeof(App))
+            return message(out,"Too many catalog entries.");
+        ++capacity;
     }
-    if (ferror(file) || !capacity || fseek(file, start, SEEK_SET)) return false;
-    App *next = calloc(capacity, sizeof *next);
-    if (!next) return false;
+    if (status < 0) return false;
+    if (start < 0 || fseek(file,start,SEEK_SET)) return message(out,"Could not reread the catalog on SD.");
+    App *next = calloc(capacity ? capacity : 1, sizeof *next);
+    if (!next) return message(out,"Not enough memory to load the catalog.");
     unsigned parsed = 0;
-    if (!parse(file, next, (unsigned)capacity, &parsed, false)) { free(next); return false; }
+    if (!parse(file,next,capacity,&parsed,false,remote,out)) { free(next); return false; }
     free(*apps); *apps = next; *count = parsed;
     return true;
 }
@@ -314,11 +375,11 @@ static bool load_local_list(Store *store, const char *source, char out[STORE_MES
     if (state == ABSENT) return true;
     FILE *file = state == REGULAR ? fopen(source, "rb") : NULL;
     if (!file) return message(out, "The local catalog could not be read.");
-    bool ok = parse_list(file, &store->apps, &store->count);
+    bool ok = parse_list(file, &store->apps, &store->count, false, out);
     fclose(file);
     if (ok) return true;
     store->count = 0;
-    return message(out, "The local catalog is damaged or unsupported.");
+    return false;
 }
 
 static const char *local_catalog_dir(const char *root) {
@@ -470,7 +531,7 @@ static bool read_receipt(const char *directory, const Package *wanted, const cha
     FILE *stream = fopen(name, "rb");
     if (!stream) return false;
     unsigned count;
-    bool ok = parse(stream, receipt, 1, &count, true);
+    bool ok = parse(stream, receipt, 1, &count, true, false, NULL);
     fclose(stream);
     const Package *old = &receipt->package;
     return ok && count == 1 && !strcmp(old->id, wanted->id) &&
@@ -815,8 +876,36 @@ static bool release_package(Json release, Package *package) {
     return executable;
 }
 
+bool store_can_check_automatically(const Store *store) {
+    char active[STORE_PATH];
+    return store_running_version() && path(active,"%s%s",store->root,store_program) &&
+           file_state(active) == REGULAR;
+}
+
+/* Keep the official release visible even if a custom feed omits Cheese. */
+bool store_show_update(Store *store, const App *update) {
+    App checked = *update;
+    unsigned i = 0;
+    while (i < store->count && !is_store_entry(&store->apps[i].package)) ++i;
+    if (i < store->count) {
+        checked.catalog = store->apps[i].catalog;
+        strcpy(checked.package.description,store->apps[i].package.description);
+    } else if (checked.state == UPDATE_AVAILABLE) {
+        App *apps = realloc(store->apps,((size_t)store->count+1)*sizeof *apps);
+        if (!apps) return false;
+        store->apps = apps;
+        ++store->count;
+        checked.catalog = LOCAL_CATALOG;
+        strcpy(checked.package.description,"Official IZ2S Cheese update from GitHub.");
+    }
+    checked.icon = (int)i;
+    if (i < store->count) store->apps[i] = checked;
+    store->update = checked;
+    store->update_checked = true;
+    return true;
+}
+
 bool store_check_update(Store *store, char out[STORE_MESSAGE]) {
-    store->update_checked = false;
     ReleaseBuffer buffer = {.data = malloc(64u * 1024u + 1)};
     if (!buffer.data) return message(out, "Not enough memory to check updates.");
     bool ok = github_latest_release(release_sink, &buffer, out);
@@ -830,7 +919,7 @@ bool store_check_update(Store *store, char out[STORE_MESSAGE]) {
     free(buffer.data);
     if (!ok) return false;
     store_refresh(store, &update);
-    store->update = update; store->update_checked = true;
+    if (!store_show_update(store,&update)) return message(out,"Not enough memory to display the update.");
     const char *version = store_running_version();
     if (update.state == UPDATE_AVAILABLE && !strcmp(version, update.package.version))
         snprintf(out, STORE_MESSAGE, "The official build of IZ2S Cheese %s differs from your copy. Reinstall it?", version);
@@ -1142,18 +1231,11 @@ bool store_settings_write(const char *root, const StoreSettings *settings, char 
     return message(out, "Could not save settings on SD.");
 }
 
-static bool read_remote(FILE *file, const char *url, Store *store) {
+static bool read_remote(FILE *file, const char *url, Store *store, char *out) {
     char line[768];
-    if (!fgets(line, sizeof line, file) || !trim_line(line) || strcmp(line, url)) return false;
-    App *remote = NULL;
-    unsigned count = 0;
-    if (!parse_list(file, &remote, &count)) return false;
-    for (unsigned i = 0; i < count; ++i) {
-        if (!remote[i].package.release_url[0]) { free(remote); return false; }
-    }
-    free(store->apps); store->apps = remote;
-    store->count = count;
-    return true;
+    if (!fgets(line, sizeof line, file) || !trim_line(line) || strcmp(line, url))
+        return message(out,"Catalog cache address mismatch.");
+    return parse_list(file,&store->apps,&store->count,true,out);
 }
 
 static bool catalog_cache_path(char name[STORE_PATH], const char *root, const char *url, bool artwork) {
@@ -1175,7 +1257,8 @@ static bool cached_list(Store *feed, const char *root, const char *url) {
     for (unsigned i = 0; i < 2; ++i) {
         FILE *file = control_read(names[i]);
         if (!file) continue;
-        bool ok = read_remote(file, url, feed);
+        char ignored[STORE_MESSAGE];
+        bool ok = read_remote(file, url, feed, ignored);
         fclose(file);
         if (ok) return true;
     }
@@ -1307,18 +1390,17 @@ static bool read_catalog_response(FILE *file, Store *feed, const char *url,
                                   char redirect[RELEASE_URL_MAX], char out[STORE_MESSAGE]) {
     char line[768];
     if (!fgets(line, sizeof line, file) || !trim_line(line) || strcmp(line, url) ||
-        !fgets(line, sizeof line, file)) return message(out, "Invalid catalog.");
+        catalog_line(file,line,1,false,out) != 1) return message(out, "Missing or unreadable catalog header.");
     const char prefix[] = "IZREDIRECT1\t";
     if (!strncmp(line, prefix, sizeof prefix - 1)) {
-        if (!trim_line(line) || fgetc(file) != EOF || ferror(file) ||
+        if (fgetc(file) != EOF || ferror(file) ||
             !store_catalog_address(line + sizeof prefix - 1, redirect) ||
             !catalog_same_origin(url, redirect))
             return message(out, "Invalid catalog redirect. Use one URL on the same origin.");
         return true;
     }
-    if (fseek(file, 0, SEEK_SET) || !read_remote(file, url, feed))
-        return message(out, "Invalid list or not enough memory.");
-    return true;
+    if (fseek(file,0,SEEK_SET)) return message(out,"Cannot reread the downloaded catalog.");
+    return read_remote(file,url,feed,out);
 }
 
 static bool fetch_catalog_file(Store *feed, const char *root, const char *url,
@@ -1453,7 +1535,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
                 if (!images) images = fetch_artwork(&feed, store->root, url);
             } else {
                 ++failed;
-                if (!error[0]) strcpy(error, failure);
+                if (!error[0]) snprintf(error,sizeof error,"Catalog %u. %.135s",i+1,failure);
                 available = cached_list(&feed, store->root, url);
             }
         } else if (download) {
@@ -1483,7 +1565,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
         store_clear(&feed);
         if (!ok) {
             ++enabled; ++failed;
-            if (!error[0]) snprintf(error, sizeof error, "%s", failure[0] ? failure : "Could not read the SD catalog.");
+            if (!error[0]) snprintf(error, sizeof error, "SD catalog. %.143s", failure[0] ? failure : "Read failed.");
         }
     }
     out[0] = '\0';
@@ -1503,12 +1585,13 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
     }
     if (mode == CATALOG_CACHED && !fetched && !failed) return true;
     if (failed && !loaded) return message(out, error[0] ? error : "Could not download catalogs.");
-    if (enabled > 1)
-        snprintf(out, STORE_MESSAGE, "%u apps from %u/%u catalogs.%s%s", store->count, loaded, enabled,
-                 moved ? " Catalog address updated." : "",
-                 failed ? " Some sources could not be refreshed. Available caches were kept." : "");
+    if (failed && enabled > 1)
+        snprintf(out, STORE_MESSAGE, "Available caches were kept. %.130s",error);
+    else if (enabled > 1)
+        snprintf(out, STORE_MESSAGE, "%u apps from %u/%u catalogs.%s",store->count,loaded,enabled,
+                 moved ? " Catalog address updated." : "");
     else if (failed)
-        snprintf(out, STORE_MESSAGE, "Update failed; showing cached catalog. %.119s", error);
+        snprintf(out, STORE_MESSAGE, "Update failed, showing cached catalog. %.119s", error);
     else if (moved)
         snprintf(out, STORE_MESSAGE, "Catalog address updated. %u apps loaded.", store->count);
     else if (thumbnails)
@@ -1658,15 +1741,52 @@ static void cleanup_old(const char *directory, const Package *previous, const Pa
     }
 }
 
+/* A pending swap holds the last working executable until the replacement
+ * has been committed. Only then rotate the older rollback copy. */
+static bool finish_self_swap(const char *directory, const char *active, const char *swap,
+                             const char *previous, char *out) {
+    if (file_state(swap) == ABSENT) return true;
+    if (file_state(swap) != REGULAR) return message(out,"Invalid Cheese recovery file on SD.");
+    if (file_state(active) == ABSENT) {
+        if (rename(swap,active) || !commit(directory))
+            return message(out,"Restore the Cheese recovery file to the standard path on SD.");
+        return true;
+    }
+    if (file_state(active) != REGULAR || !commit(directory) ||
+        (file_state(previous) == REGULAR && unlink(previous)) ||
+        rename(swap,previous) || !commit(directory))
+        return message(out,"Could not rotate the Cheese backup. The recovery file is still on SD. Check SD write access.");
+    return true;
+}
+
+static bool replace_self(const char *directory, const char *active, const char *stage,
+                         const char *swap, const char *previous, char *out) {
+    if (rename(active,swap)) {
+        int error = errno;
+        unlink(stage);
+        snprintf(out,STORE_MESSAGE,"Cannot rename the running Cheese file (SD error %d). Close Cheese and replace it manually.",error);
+        return false;
+    }
+    if (rename(stage,active)) {
+        if (rename(swap,active) || !commit(directory))
+            return message(out,"Could not restore Cheese. Rename the recovery file to the original executable on SD.");
+        unlink(stage);
+        return message(out,"Could not activate the update. Restored the previous Cheese build.");
+    }
+    return finish_self_swap(directory,active,swap,previous,out);
+}
+
 #ifdef IZ_STORE_STANDALONE
 static bool update_store_nro(const Store *store, const Package *package, Progress progress,
                              char out[STORE_MESSAGE]) {
     if (!self_update_available(store, package)) return message(out, "Open the official release to update IZ2S Cheese.");
-    char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH], stage[STORE_PATH];
+    char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH], stage[STORE_PATH], swap[STORE_PATH];
     module_paths(store, package, directory, active, backup);
-    if (!path(stage, "%s/.store-update.tmp", directory) ||
+    if (!path(swap,"%s/.store-swap.nro",directory) ||
+        !path(stage, "%s/.store-update.tmp", directory) ||
         !path(backup, "%s/.store-previous.nro.bak", directory))
         return message(out, "IZ2S Cheese path is too long.");
+    if (!finish_self_swap(directory,active,swap,backup,out)) return false;
     if (file_state(active) != REGULAR || file_state(backup) == OTHER || file_state(stage) == OTHER)
         return message(out, "Could not update IZ2S Cheese at its standard SD path.");
     if (matches(active, &package->files[0], progress.cancel))
@@ -1678,17 +1798,7 @@ static bool update_store_nro(const Store *store, const Package *package, Progres
         unlink(stage);
         return message(out, cancelled(progress) ? "Download cancelled." : "The Cheese update is incompatible.");
     }
-    if ((file_state(backup) == REGULAR && unlink(backup)) || rename(active, backup)) {
-        unlink(stage);
-        return message(out, "Could not keep a copy of the previous Store.");
-    }
-    if (rename(stage, active)) {
-        rename(backup, active);
-        unlink(stage);
-        commit(directory);
-        return message(out, "Could not install the Cheese update.");
-    }
-    if (!commit(directory)) return message(out, "Could not confirm the update on SD.");
+    if (!replace_self(directory,active,stage,swap,backup,out)) return false;
     snprintf(out, STORE_MESSAGE, "Updated to %s. Reopen IZ2S Cheese.", package->version);
     return true;
 }
@@ -1733,7 +1843,13 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
     if (conflict(directory, &package)) return message(out, "The application folder has conflicting files.");
 #endif
     bool self = is_store_entry(&package);
-    if (self ? file_state(backup) != ABSENT : !recover(directory, active, backup, &package))
+    char previous[STORE_PATH];
+    if (self) {
+        if (!path(previous,"%s/.store-previous.iza.bak",directory) || file_state(previous)==OTHER)
+            return message(out,"Check the Cheese backup path on SD.");
+        if (!finish_self_swap(directory,active,backup,previous,out)) return false;
+        if (file_state(active)!=REGULAR) return message(out,"Install Cheese at the standard SD path first.");
+    } else if (!recover(directory, active, backup, &package))
         return message(out, "The application folder has conflicting files.");
     bool exists = file_state(active) != ABSENT;
     App old = {0};
@@ -1815,32 +1931,27 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
         commit(directory);
         return failure == out ? false : message(out, failure);
     }
+    if (self) {
+        if (!replace_self(directory,active,stage,backup,previous,out)) return false;
+        snprintf(out,STORE_MESSAGE,"Updated to %s. Reopen IZ2S Cheese.",package.version);
+        return true;
+    }
     if (exists && (rename(active, backup) || !commit(directory)))
         return message(out, "Could not keep the previous version.");
     if (rename(stage, active)) {
-        if (exists) {
-            if (self) { rename(backup, active); commit(directory); }
-            else recover(directory, active, backup, &package);
-        }
+        if (exists) recover(directory,active,backup,&package);
         return message(out, "Could not activate the package.");
     }
     if (!commit(directory)) return message(out, "The SD card did not confirm the installation.");
-    if (self && exists) {
-        char previous[STORE_PATH];
-        path(previous, "%s/.store-previous.iza.bak", directory);
-        if (file_state(previous) == REGULAR) unlink(previous);
-        if (rename(backup, previous)) return message(out, "Update saved; previous copy remains in the recovery file.");
-        /* Keep old content-addressed resources so the backup remains launchable. */
-    } else if (exists && unlink(backup) == 0) cleanup_old(directory, &old.package, &package);
+    if (exists && unlink(backup) == 0) cleanup_old(directory, &old.package, &package);
     if (!commit(directory)) return message(out, "The SD card did not confirm cleanup.");
 #ifndef IZ_STORE_STANDALONE
     sync_installed_nro_icon(store,&package,active);
 #endif
     const char *action = "Installed";
-    if (self || change == UPDATE_AVAILABLE) action = "Updated to";
+    if (change == UPDATE_AVAILABLE) action = "Updated to";
     else if (change == INSTALLED) action = "Restored";
-    snprintf(out, STORE_MESSAGE, "%s %s%s", action, package.version,
-             self ? ". Reopen IZ2S Cheese." : "");
+    snprintf(out, STORE_MESSAGE, "%s %s", action, package.version);
     return true;
 }
 

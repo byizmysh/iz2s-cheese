@@ -43,6 +43,7 @@ int main(int argc,char **argv) {
         assert(view_input(&view,&store,BTN_A)==CHECK_STORE_UPDATE);
         view.screen=SETTINGS_RESULT;view.update_result=true;
         if(app->state==UPDATE_AVAILABLE) {
+            assert(store.count==1 && store.apps[0].state==UPDATE_AVAILABLE);
             assert(view_input(&view,&store,BTN_A)==UPDATE_STORE);
             assert(view_touch(&view,&store,620,530)==UPDATE_STORE);
         } else {assert(view_input(&view,&store,BTN_A)==NO_JOB&&view.screen==SETTINGS);}
@@ -55,6 +56,10 @@ int main(int argc,char **argv) {
         printf("%s\t%s\t%s\n",p->id,p->kind==PACKAGE_NRO?"nro":"iza",p->version);
     }
     if(!strcmp(argv[1],"variants")) {
+        View pages = {.count=18, .cursor=14};
+        assert(view_input(&pages,&store,BTN_DOWN)==NO_JOB && pages.cursor==15);
+        assert(view_input(&pages,&store,BTN_DOWN)==NO_JOB && pages.cursor==15);
+        assert(view_input(&pages,&store,BTN_UP)==NO_JOB && pages.cursor==10);
         View welcome = {.settings = {.count = 1, .sources = {
             {.url = STORE_COMMUNITY_CATALOG_URL, .community = true}
         }}};
@@ -68,6 +73,10 @@ int main(int argc,char **argv) {
         assert(view_input(&welcome, &empty, BTN_X) == NO_JOB && welcome.screen == CATALOG_SETTINGS);
         assert(view_input(&welcome, &empty, BTN_DOWN) == NO_JOB && welcome.catalog_row == 1);
         assert(view_input(&welcome, &empty, BTN_A) == TOGGLE_CATALOG);
+        assert(view_input(&welcome,&empty,BTN_ZL)==ONLY_CATALOG);
+        assert(view_touch(&welcome,&empty,1100,60)==ONLY_CATALOG);
+        welcome.catalogs_dirty=true;
+        assert(view_input(&welcome,&empty,BTN_B)==APPLY_CATALOGS);
         assert(view_touch(&welcome, &empty, 1130, 187) == TOGGLE_CATALOG);
         assert(view_input(&welcome, &empty, BTN_Y) == NO_JOB);
         View browsing = {.settings = settings};

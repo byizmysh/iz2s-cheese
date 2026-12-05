@@ -7,7 +7,7 @@
 enum { FILTER_ALL, FILTER_INSTALLED, FILTER_UPDATES, FILTER_TOOLS,
     FILTER_MEDIA, FILTER_EMULATORS, FILTER_GAMES, FILTERS };
 enum { PAGE_SIZE = STORE_PAGE_SIZE, CARD_X = 272, CARD_Y = 142, CARD_H = 302, CARD_GAP = 14 };
-enum { PAGE_Y = 585, PAGE_PREV_X = 1024, PAGE_NEXT_X = 1182, PAGE_BUTTON_W = 52, PAGE_BUTTON_H = 42 };
+enum { PAGE_Y = 585, PAGE_PREV_X = 992, PAGE_NEXT_X = 1182, PAGE_BUTTON_W = 52, PAGE_BUTTON_H = 42 };
 enum { RAIL_FULL = 246, RAIL_COMPACT = 82 };
 enum { RAIL_ROW_Y = 114, RAIL_ROW_STEP = 53, RAIL_ROW_H = 43 };
 enum {
@@ -568,6 +568,7 @@ static void catalog_settings(Canvas *canvas, const Store *store, const View *vie
     snprintf(count, sizeof count, "%u of %u sources enabled",
              store_enabled_online_catalogs(&view->settings) + view->settings.sd_enabled, view->settings.count + 1);
     label(canvas,CARD_X,78,SETTINGS_W,SMALL,muted,count);
+    action_button(canvas,988,44,246,"ZL","Use only this",false);
     for (unsigned i = 0; i <= view->settings.count; ++i) {
         bool sd = i == view->settings.count;
         const CatalogSource *source = sd ? NULL : &view->settings.sources[i];
@@ -767,6 +768,14 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             if (active) rounded(&canvas,compact?18:22,y,rail-(compact?32:40),RAIL_ROW_H,10,accent,accent);
             category_icon(&canvas,i,compact?31:33,y+10,color);
             if (!compact) label(&canvas,70,y+8,rail-90,NORMAL,color,filters[i]);
+            if (i == FILTER_UPDATES) {
+                for (unsigned j = 0; j < store->count; ++j) {
+                    if (!has_update_action(store->apps[j].state)) continue;
+                    uint32_t dot = active ? background : accent;
+                    rounded(&canvas,compact ? 54 : rail-44,y+7,10,10,5,dot,dot);
+                    break;
+                }
+            }
         }
     }
     if (!compact) {
@@ -827,7 +836,15 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             int text_y = view->busy && view->minimized ? page_y+1 : page_y+7;
             char pages[32];
             snprintf(pages,sizeof pages,"%u / %u",start/PAGE_SIZE+1,(view->count+PAGE_SIZE-1)/PAGE_SIZE);
-            label(&canvas,1100,text_y,72,NORMAL,muted,pages);
+            int left_edge = PAGE_PREV_X + PAGE_BUTTON_W;
+            int room = PAGE_NEXT_X - left_edge;
+            int size = NORMAL;
+            if (text_width(&canvas,size,pages) > room - 12) {
+                snprintf(pages,sizeof pages,"%u/%u",start/PAGE_SIZE+1,(view->count+PAGE_SIZE-1)/PAGE_SIZE);
+                size = SMALL;
+            }
+            int offset = (room - text_width(&canvas,size,pages)) / 2;
+            label(&canvas,left_edge+offset,text_y,room-offset,size,muted,pages);
             if (start) {
                 rounded(&canvas,PAGE_PREV_X,page_y,PAGE_BUTTON_W,page_height,9,panel,bar);
                 label(&canvas,PAGE_PREV_X+17,text_y,24,NORMAL,ink,"<");
@@ -849,8 +866,11 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         label(&canvas,1068,612,65,SMALL,muted,percent);
         label(&canvas,1142,612,80,SMALL,accent,"Y Open");
     }
-    if (!view->busy && view->message[0] && view->screen != SETTINGS_RESULT)
-        label(&canvas,CARD_X,619,952,SMALL,view->failure?warning:success,view->message);
+    if (!view->busy && view->message[0] && view->screen != SETTINGS_RESULT) {
+        if (view->failure)
+            wrap(&canvas,CARD_X,592,704,2,SMALL,warning,view->message);
+        else label(&canvas,CARD_X,619,952,SMALL,success,view->message);
+    }
     rectangle(&canvas,0,654,LAYOUT_WIDTH,LAYOUT_HEIGHT-654,bar);
     rectangle(&canvas,0,654,LAYOUT_WIDTH,1,edge);
     if (modal) {
@@ -878,7 +898,7 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             }
             footer_key(&canvas,826,"A",source->enabled ? "Disable" : "Enable",true);
         }
-        footer_key(&canvas,1071,"B","Back",false);
+        footer_key(&canvas,1071,"B",view->catalogs_dirty ? "Apply" : "Back",false);
     } else if (view->screen == SETTINGS) {
         if (view->busy) footer_key(&canvas,824,"Y","Download",true);
         else footer_key(&canvas,824,"A","Select",true);
@@ -1052,7 +1072,11 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
         return NO_JOB;
     }
     if (view->screen == CATALOG_SETTINGS) {
-        if (buttons & (BTN_B | BTN_MINUS | BTN_PLUS)) view->screen = view->catalogs_back;
+        if (buttons & (BTN_B | BTN_MINUS | BTN_PLUS)) {
+            if (view->catalogs_dirty) return APPLY_CATALOGS;
+            view->screen = view->catalogs_back;
+        }
+        else if (buttons & BTN_ZL) return ONLY_CATALOG;
         else if ((buttons & BTN_UP) && view->catalog_row) --view->catalog_row;
         else if ((buttons & BTN_DOWN) && view->catalog_row < view->settings.count) ++view->catalog_row;
         else if ((buttons & BTN_X) && view->settings.count < STORE_MAX_CATALOGS) return ADD_CATALOG;
@@ -1128,7 +1152,13 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
         view_filter(view,store);
     }
     if ((buttons & BTN_UP) && view->cursor >= PAGE_SIZE) view->cursor -= PAGE_SIZE;
-    if ((buttons & BTN_DOWN) && view->cursor + PAGE_SIZE < view->count) view->cursor += PAGE_SIZE;
+    if (buttons & BTN_DOWN) {
+        unsigned next_page = (view->cursor / PAGE_SIZE + 1) * PAGE_SIZE;
+        if (next_page < view->count) {
+            view->cursor += PAGE_SIZE;
+            if (view->cursor >= view->count) view->cursor = next_page;
+        }
+    }
     if ((buttons & BTN_LEFT) && view->cursor) --view->cursor;
     if ((buttons & BTN_RIGHT) && view->cursor + 1 < view->count) ++view->cursor;
     if ((buttons & BTN_A) && view->count) view->screen = DETAILS;
@@ -1171,6 +1201,7 @@ Command view_touch(View *view, const Store *store, int x, int y) {
     }
     if (hit(x,y,1062,654,218,66)) return view_input(view,store,BTN_B);
     if (view->screen == CATALOG_SETTINGS) {
+        if (hit(x,y,988,44,246,46)) return view_input(view,store,BTN_ZL);
         if (hit(x,y,264,654,170,66)) return view_input(view,store,BTN_X);
         if (hit(x,y,445,654,165,66)) return view_input(view,store,BTN_Y);
         if (hit(x,y,620,654,165,66)) return view_input(view,store,BTN_R);

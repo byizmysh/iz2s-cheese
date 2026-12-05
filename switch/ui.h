@@ -37,7 +37,7 @@ typedef enum { CATALOG, DETAILS, CONFIRM_REMOVE, SETTINGS, CONFIRM_COMPATIBILITY
 typedef enum {
     NO_JOB, REFRESH, INSTALL, UPDATE_STORE, REMOVE, EXIT, FETCH_LIST, CHECK_NETWORK,
     STARTUP_CHECK, CANCEL_DOWNLOAD, LOAD_CATALOG, OPEN_CATALOGS, CHECK_STORE_UPDATE,
-    ADD_CATALOG, EDIT_CATALOG, TOGGLE_CATALOG, REMOVE_CATALOG, ENABLE_COMMUNITY, EDIT_SEARCH
+    AUTO_UPDATE_CHECK, ONLY_CATALOG, APPLY_CATALOGS, ADD_CATALOG, EDIT_CATALOG, TOGGLE_CATALOG, REMOVE_CATALOG, ENABLE_COMMUNITY, EDIT_SEARCH
 } Command;
 enum {
     SETTINGS_CATALOGS, SETTINGS_DOWNLOAD, SETTINGS_NETWORK, SETTINGS_CHEESE_UPDATE,
@@ -60,7 +60,7 @@ typedef struct {
     size_t visible_capacity;
     bool busy, failure, compact, inside_iz2s, cancellable, minimized;
     bool update_result, installing_zip, local_zip;
-    bool update_from_details;
+    bool update_from_details, catalogs_dirty;
     unsigned search_origin_filter, search_origin_cursor;
     char search_origin_id[sizeof ((Package *)0)->id];
     char search[SEARCH_BYTES];

@@ -39,6 +39,8 @@ static uint32_t keyboard_create(void *config,int count) {(void)config;(void)coun
 static uint32_t keyboard_display(void *config,char *text,size_t count) {(void)config;(void)text;(void)count;++keyboard_show;return 1;}
 static void keyboard_end(void *config) {(void)config;++keyboard_close;}
 static void config_ignore(void) {}
+/* The clean-start catalog lookup hashes a URL even on this empty mock SD. */
+static void mock_hash(void *ctx,void *digest) {(void)ctx;memset(digest,0,32);}
 static uint32_t borrowed_sockets(void) {return 345u+(7u<<9);}
 static void socket_end(void) {++sockets_closed;}
 static uint32_t tls_begin(void) {++tls_open;return 0;}
@@ -51,6 +53,8 @@ static Sb4CFunction resolve(const char *name) {
     if(missing&&!strcmp(name,missing))return NULL;
 #define MAP(n,f) if(!strcmp(name,n))return (Sb4CFunction)(f)
     MAP("sb4NativeServicesVersion",service_revision?version:NULL);
+    MAP("sha256ContextCreate",config_ignore);MAP("sha256ContextUpdate",config_ignore);
+    MAP("sha256ContextGetHash",mock_hash);
     MAP("__errno",get_errno);MAP("threadCreate",create);MAP("threadStart",start);
     MAP("threadWaitForExit",join);MAP("threadClose",close_thread);
     MAP("lstat",no_file);MAP("stat",no_file);MAP("access",no_file);MAP("fopen",no_stream);

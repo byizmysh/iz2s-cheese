@@ -50,7 +50,7 @@ On a fresh installation, Cheese 0.9.0 automatically loads the Switch 2 Homebrew 
 
 Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search and return to the category and app you were browsing. **ZL** switches between the full sidebar and the compact icon view.
 
-Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, and **Y** edits a custom URL. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
+Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, **ZL** enables only that source, and **Y** edits a custom URL. Press **B** to save all changes and reload once. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
 
 Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Open community catalog**. Other GitHub repository URLs use `main/catalog/catalog.tsv`. A link to a specific TSV selects that file. When upgrading, Cheese switches the enabled community catalog to IZSTORE4 after the first successful download. If the device is offline, it can still show the previous cache. Other saved catalog addresses and enabled states carry over. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
 
@@ -69,6 +69,8 @@ Create a separate public GitHub repository. Put `catalog.tsv` and `artwork.bin` 
 See the [catalog format](docs/catalog-format.md) to list IZA releases and their companion files.
 
 ## Update IZ2S Cheese
+
+With an online catalog enabled and Cheese installed at its standard path, Cheese checks GitHub in the background after loading the catalog. A dot beside **Updates** indicates available app or Cheese updates. Installation requires confirmation.
 
 Choose **Check for update** on the IZ2S Cheese app card or open **Settings → Check for Cheese updates**. Cheese checks the latest stable release directly on GitHub and downloads the matching executable for IZ2S or kaiHEN. It verifies GitHub's published SHA-256 digest and keeps a copy of the previous executable. Reopen Cheese after updating. This check uses `api.github.com`. Your saved catalog addresses and caches carry over.
 

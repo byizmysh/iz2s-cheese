@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory(prefix='store-self-update-') as name:
         folder.mkdir(parents=True)
         active=folder/('launcher.iza' if kind=='iza' else 'iz2s-cheese.nro')
         previous=b'previous executable';active.write_bytes(previous)
+        (folder/f'.store-previous.{kind}.bak').write_bytes(b'older backup')
         catalog=sd/'iz2s/iz2s-cheese/catalog.tsv';catalog.parent.mkdir(parents=True)
         program=release/f'iz2s-cheese.{kind}'
         rows=['IZSTORE3']
@@ -26,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix='store-self-update-') as name:
         subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
             *(['-DIZ_STORE_STANDALONE'] if kind=='nro' else []),'-I'+str(module/'switch'),
             module/'tests/self-update.c',*(module/'switch'/f for f in ['store.c','ui.c','download.c','zip-reader.c','installed-artwork.c']),
-            '-Wl,--wrap=github_download','-lssl','-lcrypto','-o',binary],check=True)
+            '-Wl,--wrap=rename','-Wl,--wrap=github_download','-lssl','-lcrypto','-o',binary],check=True)
         subprocess.run([binary,sd],env={**os.environ,'STORE_TEST_RELEASE':str(release)},check=True)
         assert active.read_bytes()==program.read_bytes()
         assert (folder/f'.store-previous.{kind}.bak').read_bytes()==previous
