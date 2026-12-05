@@ -485,6 +485,9 @@ static void detail(Canvas *canvas, const App *app, const View *view) {
     snprintf(size,sizeof size,"%.1f MiB  /  %s",(double)bytes / (1024.0 * 1024.0),
         app->package.kind == PACKAGE_ZIP_NRO ? "ZIP package" : app->package.release_url[0] ? "GitHub release" : "Package on SD");
     label(canvas,x,489,370,SMALL,muted,size);
+    char destination[STORE_PATH];
+    if (!app->legacy_zip_path && store_custom_destination(&app->package,destination))
+        label(canvas,x,515,370,SMALL,dim,destination);
     const char *action = primary(app);
     int button_width = detail_action_width(app);
     if (action && !view->busy) {

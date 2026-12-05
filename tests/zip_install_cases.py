@@ -12,7 +12,7 @@ def sha(data):
 def verify(run, source, release, url, nro, install_root, standalone, settings_dir):
     base = 'https://github.com/test/fixtures/releases/download/v1/'
     archive = release / 'bundle.zip'
-    member = 'switch/demo/demo.nro'
+    member = 'bundle/demo/demo.nro'
     live = install_root / 'demo'
     active = live / ('demo.nro' if standalone else 'launcher.nro')
     save = live / 'save.dat'
@@ -21,7 +21,7 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as z:
             z.writestr(member, exe)
             for name, data in resources.items():
-                z.writestr('switch/demo/' + name, data)
+                z.writestr('bundle/demo/' + name, data)
 
     def app(kind, version):
         return f'app\tdemo\t{kind}\t{version}\tDemo\tAuthor\tTools\tTest.\n'
@@ -111,7 +111,7 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert active.read_bytes() == nro and (live / 'res/help.txt').read_bytes() == b'new help'
     with ZipFile(archive,'w') as z:
         z.writestr(member,nro)
-        z.writestr('switch/demo/res/help.txt',b'CRC fixture')
+        z.writestr('bundle/demo/res/help.txt',b'CRC fixture')
     archive.write_bytes(archive.read_bytes().replace(b'CRC fixture',b'bad fixture',1))
     fetch(zip_rows('3'))
     assert 'extraction failed' in run('raw-install','demo',code=1)
@@ -140,6 +140,134 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert (live / 'prefs.cfg').read_text() == 'custom'
     clean()
 
+    # Cheese 0.10.0 can rename a direct NRO without changing the app identity.
+    sd = settings_dir.parents[1]
+    named = sd / 'switch/demo/Custom Name.nro'
+    fetch(direct_rows('6',nro))
+    run('install','demo')
+    custom = direct_rows('7',nro).replace('launcher.nro',named.name)
+    fetch(custom.replace(named.name,'../escape.nro'),code=1)
+    fetch(custom)
+    assert run('updates').strip() == 'demo'
+    named.parent.mkdir(parents=True,exist_ok=True)
+    named.write_bytes(b'unmanaged')
+    run('raw-install','demo',code=1)
+    assert named.read_bytes()==b'unmanaged' and active.exists()
+    named.unlink()
+    run('install','demo')
+    assert named.read_bytes()==nro and not active.exists() and not run('updates')
+    wrap({'res/side.dat':b'local'})
+    fetch(zip_rows('8').replace('launcher.nro',named.name))
+    run('install','demo')
+    assert (named.parent/'res/side.dat').read_bytes()==b'local'
+
+    # Select only the Switch 2 subtree, retaining the publisher's SD layout.
+    original = member
+    member = 'nx2/switch/player/player-next.nro'
+    target = sd / 'switch/player/player-next.nro'
+    config = sd / 'player/settings.cfg'
+    resource = sd / 'player/assets/theme'
+    def multi(version, content, extra=None):
+        with ZipFile(archive,'w',compression=ZIP_DEFLATED) as z:
+            z.writestr('switch/player/player-next.nro',b'wrong platform')
+            z.writestr(member,nro)
+            z.writestr('nx2/switch/player/local.dat',content)
+            z.writestr('nx2/player/settings.cfg',content)
+            z.writestr('nx2/player/assets/theme',content)
+            if extra:
+                z.writestr('nx2/'+extra,b'blocked')
+        return zip_rows(version)
+
+    # Unmodified IZSTORE4 rows are enough. Never accept extra catalog directives
+    # or grant the archive access to unrelated SD folders.
+    fetch(multi('9',b'old','Nintendo/other'))
+    run('raw-install','demo',code=1)
+    assert named.exists() and not target.exists() and not (sd/'Nintendo/other').exists()
+    rows=multi('9',b'old')
+    fetch(rows+'layout\tsd\tnx2\n',code=1)
+    fetch(rows)
+    outside=sd/'unrelated'
+    outside.mkdir()
+    config.parent.symlink_to(outside,target_is_directory=True)
+    run('raw-install','demo',code=1)
+    assert not list(outside.iterdir()) and named.exists()
+    config.parent.unlink()
+    run('install','demo')
+    assert target.read_bytes()==nro and not named.exists() and not (named.parent/'res/side.dat').exists()
+    assert resource.read_bytes()==b'old'
+    config.write_bytes(b'edited')
+    fetch(multi('10',b'new','player/.izstore-launch-path'))
+    run('raw-install','demo',code=1)
+    assert resource.read_bytes()==b'old'
+    fetch(multi('10',b'new'))
+    run('install','demo')
+    assert resource.read_bytes()==b'new' and config.read_bytes()==b'edited'
+    # Recover an interrupted SD-wide publish and then switch back to a legacy feed.
+    (live/'.izstore-zip.apply').write_text('1+\t/player/assets/theme\n')
+    resource.rename(live/'.izstore-z0.bak')
+    resource.write_bytes(b'incomplete')
+    run('list')
+    assert resource.read_bytes()==b'new'
+    fetch(direct_rows('11',nro))
+    run('install','demo')
+    assert active.exists() and not target.exists() and not resource.exists()
+    assert config.read_bytes()==b'edited' and not (live/'.izstore-launch-path').exists()
+    run('remove','demo')
+    fetch(multi('12',b'again'))
+    # A separately owned edited file must block a fresh installation.
+    run('raw-install','demo',code=1)
+    assert config.read_bytes()==b'edited'
+    config.unlink()
+    fetch(multi('12',b'again'))
+    run('install','demo')
+    run('remove','demo')
+    assert not target.exists() and not resource.exists() and not config.exists()
+    member=original
+    clean()
+
+    # A flat executable can own the matching data directory, but not other apps.
+    member='switch/player.nro'
+    flat=sd/member
+    with ZipFile(archive,'w') as z:
+        z.writestr(member,nro)
+        z.writestr('switch/player/data/file',b'player')
+        z.writestr('INSTALL.txt',b'notes')
+    fetch(zip_rows('13'))
+    run('install','demo')
+    assert flat.read_bytes()==nro and (sd/'switch/player/data/file').read_bytes()==b'player'
+    assert not (sd/'INSTALL.txt').exists()
+    run('remove','demo')
+    assert not flat.exists() and not (sd/'switch/player/data/file').exists()
+
+    # Simulate a 0.9.x receipt. A switch/ path used to install beside the
+    # receipt. An unchanged build stays installed and remains removable.
+    member='switch/demo/demo.nro'
+    with ZipFile(archive,'w') as z:
+        z.writestr(member,nro)
+    fetch(zip_rows('14'))
+    active.write_bytes(nro)
+    receipt=live/f'.izstore-{sha(nro)}.tsv'
+    receipt.write_text('IZSTORE1\n'+zip_rows('14').split('github\t')[0].replace(
+        'launcher.nro\n','launcher.nro\t1\n'))
+    (live/'.izstore-resources.tsv').write_text('')
+    assert run('list').strip().split('\t')[1]=='1' and not run('updates')
+    with ZipFile(archive,'w') as z:
+        z.writestr(member,exe2)
+        z.writestr('switch/demo/data/new',b'new')
+    fetch(zip_rows('15',exe2))
+    run('install','demo')
+    assert active.read_bytes()==exe2 and (live/'data/new').read_bytes()==b'new' and save.exists()
+    run('remove','demo')
+    assert not active.exists() and not receipt.exists()
+    member=original
+    clean()
+
+    sample = Path(__file__).resolve().parents[1]/'docs/examples/sd-layout/catalog.tsv'
+    source.write_bytes(sample.read_bytes())
+    run('fetch-list',url)
+    assert {line.split('\t')[0] for line in run('list').splitlines()} == {
+        'sphaira','kodi','retroarch'}
+
     # Exercise offline installation with a real publisher archive when provided.
     external = os.environ.get('IZ_STORE_TEST_REAL_ZIP')
     if external:
@@ -154,7 +282,9 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         local.write_text('IZSTORE4\n' + rows)
         settings.write_text('IZCATALOGS3\nsd-on\n')
         run('install','demo')
-        assert active.read_bytes() == executable
+        parts=Path(member).parts
+        expected=sd.joinpath(*parts[parts.index('switch'):]) if 'switch' in parts else active
+        assert expected.read_bytes() == executable
         run('remove','demo')
         local.unlink()
 

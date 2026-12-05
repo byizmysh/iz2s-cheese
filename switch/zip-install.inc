@@ -1,11 +1,11 @@
 /* Included by store.c to share its SD transaction, receipt and checksum routines. */
 typedef struct {
-    char name[256], digest[65];
+    char name[257], digest[65];
     bool keep;
 } Resource;
 typedef struct { Resource *rows; unsigned count, capacity; } Resources;
 typedef struct {
-    const char *live, *launcher;
+    const char *live, *launcher, *old_launcher;
     FILE *plan;
     unsigned changes;
     Resources before, after;
@@ -52,7 +52,9 @@ static bool resource_manifest(const char *name, const char *launcher, Resources 
         char line[768], *fields[2];
         while (ok && fgets(line,sizeof line,f)) {
             ok=trim_line(line) && parts(line,fields,2) && hexadecimal(fields[0]) &&
-               zip_resource_path(fields[1],launcher) && resource_add(resources,fields[1],fields[0]);
+               strcasecmp(fields[1],launcher) &&
+               (*fields[1]=='/' ? zip_sd_path(fields[1]+1) : zip_resource_path(fields[1],launcher)) &&
+               resource_add(resources,fields[1],fields[0]);
         }
         ok=ok && feof(f) && !ferror(f);
         if (resources->count) qsort(resources->rows,resources->count,sizeof(Resource),resource_order);
@@ -62,16 +64,6 @@ static bool resource_manifest(const char *name, const char *launcher, Resources 
     return fclose(f)==0 && ok;
 }
 
-static bool ensure_parents(char *dest, size_t start) {
-    for (char *p=dest+start; *p; ++p) {
-        if (*p!='/') continue;
-        *p=0;
-        bool ok=folder(dest);
-        *p='/';
-        if (!ok) return false;
-    }
-    return true;
-}
 static bool resource_hash(const char *name, uint64_t size, char digest[65], Progress progress) {
     if (!size) {
         strcpy(digest,"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
@@ -103,11 +95,11 @@ static bool run_plan(const char *live, const char *journal, ZipPhase phase, Prog
     while (ok && fgets(line,sizeof line,f)) {
         if (!trim_line(line)) { ok=phase==ZIP_PLAN && feof(f); break; }
         if (strlen(line)<4 || (line[0]!='0' && line[0]!='1') ||
-            (line[1]!='+' && line[1]!='-') || line[2]!='\t' || !zip_safe_path(line+3)) { ok=false; break; }
+            (line[1]!='+' && line[1]!='-') || line[2]!='\t') { ok=false; break; }
         bool existed=line[0]=='1', put=line[1]=='+';
         char target[STORE_PATH], stage[STORE_PATH], backup[STORE_PATH];
-        ok=path(target,"%s/%s",live,line+3) && change_path(stage,live,index,"tmp") &&
-           change_path(backup,live,index,"bak") && ensure_parents(target,strlen(live)+1);
+        ok=bundle_target(live,line+3,target,true) && change_path(stage,live,index,"tmp") &&
+           change_path(backup,live,index,"bak");
         ++index;
         if (!ok) break;
         if (phase==ZIP_PUBLISH) {
@@ -146,8 +138,7 @@ static bool bundle_recover(const char *live) {
 
 static bool queue_change(Bundle *b, const char *relative, const char *scratch) {
     char target[STORE_PATH], stage[STORE_PATH], backup[STORE_PATH];
-    if (!zip_safe_path(relative) || !path(target,"%s/%s",b->live,relative) ||
-        !ensure_parents(target,strlen(b->live)+1) ||
+    if (!bundle_target(b->live,relative,target,true) ||
         !change_path(stage,b->live,b->changes,"tmp") || !change_path(backup,b->live,b->changes,"bak") ||
         file_state(stage)!=ABSENT || file_state(backup)!=ABSENT) return false;
     FileState state=file_state(target);
@@ -160,7 +151,10 @@ static bool queue_change(Bundle *b, const char *relative, const char *scratch) {
 static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, char *out) {
     Bundle *b=ctx;
     char dest[STORE_PATH], scratch[STORE_PATH], digest[65];
-    if (!path(dest,"%s/%s",b->live,entry->name) || !ensure_parents(dest,strlen(b->live)+1) ||
+    if (!entry->launcher && (!strcasecmp(entry->name,b->old_launcher) ||
+        (*entry->name!='/' && !zip_resource_path(entry->name,b->launcher))))
+        return message(out,"Resource conflicts with the installed executable or store metadata.");
+    if (!bundle_target(b->live,entry->name,dest,true) ||
         !path(scratch,"%s/.izstore-member.tmp",b->live)) return message(out,"Could not create ZIP resource folders.");
     if (entry->directory) return folder(dest) || message(out,"Conflicting directory in ZIP.");
     FILE *f=open_new(scratch);
@@ -200,7 +194,7 @@ static bool remove_obsolete(Bundle *b) {
         if (resource_find(&b->after,r->name)) continue;
         char target[STORE_PATH], digest[65];
         struct stat st;
-        if (!path(target,"%s/%s",b->live,r->name) || !ensure_parents(target,strlen(b->live)+1)) return false;
+        if (!bundle_target(b->live,r->name,target,false)) return false;
         if (lstat(target,&st)) { if (errno==ENOENT) continue; return false; }
         if (!S_ISREG(st.st_mode) || (uint64_t)st.st_size>RELEASE_MAX_FILE_BYTES) continue;
         if (!resource_hash(target,(uint64_t)st.st_size,digest,b->progress)) return false;
@@ -213,7 +207,17 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
                          const char *active, Progress progress, bool remove, char *out) {
     char plan[STORE_PATH], apply[STORE_PATH], done[STORE_PATH], manifest[STORE_PATH], scratch[STORE_PATH],
          archive[STORE_PATH], staged[STORE_PATH], source[STORE_PATH];
-    Bundle b={.live=live,.launcher=strrchr(active,'/')+1,.progress=progress};
+    char launch[STORE_PATH], prior_launch[STORE_PATH]="", dest[STORE_PATH];
+    if (!nro_target(p,launch)) return message(out,"Invalid NRO destination.");
+    if (previous->count && (!nro_target(previous,prior_launch) ||
+        !bundle_target(live,prior_launch,dest,false) || strcasecmp(dest,active)))
+        return message(out,"The saved NRO path differs from its installation receipt.");
+    bool moved=false;
+    if (!remove && !legacy_zip_update(p,previous) &&
+        (!bundle_target(live,launch,dest,false) ||
+         ((!previous->count || strcasecmp(prior_launch,launch)) && file_state(dest)!=ABSENT)))
+        return message(out,"The new NRO path is blocked or already belongs to another installation.");
+    Bundle b={.live=live,.launcher=launch,.old_launcher=prior_launch,.progress=progress};
     if (!path(plan,"%s/.izstore-zip.plan",live) || !path(apply,"%s/.izstore-zip.apply",live) ||
         !path(done,"%s/.izstore-zip.done",live) || !path(manifest,"%s/.izstore-resources.tsv",live) ||
         !path(scratch,"%s/.izstore-member.tmp",live) || !path(archive,"%s/.izstore-zip.download",live) ||
@@ -222,7 +226,7 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
     bool zipped=p->kind==PACKAGE_ZIP_NRO, had_zip=previous->kind==PACKAGE_ZIP_NRO;
     bool ok=flush(b.plan) && commit(live);
     out[0]=0;
-    if (ok && had_zip) ok=resource_manifest(manifest,b.launcher,&b.before,false) || message(out,"Invalid installed ZIP manifest.");
+    if (ok && had_zip) ok=resource_manifest(manifest,prior_launch,&b.before,false) || message(out,"Invalid installed ZIP manifest.");
     if (ok && !remove) {
         PackageFile zip={.bytes=p->zip_bytes};
         strcpy(zip.name,"package.zip"); strcpy(zip.digest,p->zip_digest);
@@ -232,6 +236,19 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         if (p->release_url[0]) ok=stage_url(p->release_url,file,target,progress,0,total,out);
         else ok=path(source,"%s" STORE_DIR "/payloads/%s/%s/%s",store->root,p->id,p->files[0].digest,file->name) &&
                 stage_file(source,target,file,progress,0,total);
+        if (ok && legacy_zip_update(p,previous) && zip_app_local(archive,p,progress)) {
+            p->sd_layout=false;
+            strcpy(launch,prior_launch);
+        }
+        if (ok && !bundle_target(live,launch,dest,false)) ok=message(out,"Invalid NRO destination on SD.");
+        if (ok) {
+            FileState state=file_state(dest);
+            /* Case-only renames alias the original on FAT. */
+            moved=previous->count && strcmp(prior_launch,launch) &&
+                  (strcasecmp(prior_launch,launch) || state==ABSENT);
+            if (((!previous->count || moved) && state!=ABSENT) || resource_find(&b.before,launch))
+                ok=message(out,"The new NRO path is blocked or already belongs to another installation.");
+        }
         if (ok && zipped) ok=zip_visit(archive,p,b.launcher,progress,unpack_entry,&b,out);
         if (ok && ((zipped && !matches(staged,&p->files[0],progress.cancel)) || !valid_image(staged,p))) ok=message(out,"Invalid extracted NRO or SHA-256.");
     }
@@ -251,6 +268,13 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         if (f && fclose(f)) ok=false;
         if (ok) ok=queue_change(&b,receipt,scratch);
     }
+    if (ok && !remove && named_nro(p)) {
+        FILE *f=open_new(scratch);
+        ok=f && fprintf(f,"%s\n",launch)>0 && flush(f);
+        if (f && fclose(f)) ok=false;
+        if (ok) ok=queue_change(&b,LAUNCH_PATH,scratch);
+    } else if (ok && named_nro(previous)) ok=queue_change(&b,LAUNCH_PATH,NULL);
+    if (ok && moved) ok=queue_change(&b,prior_launch,NULL);
     if (ok) ok=queue_change(&b,b.launcher,remove ? NULL : staged);
     if (fclose(b.plan)) ok=false;
     free(b.before.rows); free(b.after.rows);

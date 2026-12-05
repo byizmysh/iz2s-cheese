@@ -70,6 +70,101 @@ bool zip_resource_path(const char *path, const char *launcher) {
            !(top == 12 && (!strncasecmp(path,"launcher.nro",top) || !strncasecmp(path,"launcher.iza",top)));
 }
 
+/* A leading slash is an internal SD-relative destination. Archive names
+ * themselves must always be relative. Keep metadata and system trees private. */
+bool zip_sd_path(const char *name) {
+    static const char reserved[][32] = {
+        "Nintendo","Nintendo Album","atmosphere","bootloader","emuMMC","config","sept",
+        "iz2s","kaihen","boot","hekate","switch/iz2s-cheese","switch/iz2s-cheese.nro","switch/iz2s"
+    };
+    if (!zip_safe_path(name)) return false;
+    for (unsigned i=0;i<sizeof reserved/sizeof *reserved;++i) {
+        size_t n=strlen(reserved[i]);
+        if (!strncasecmp(name,reserved[i],n) && (!name[n] || name[n]=='/')) return false;
+    }
+    for (const char *part=name;part; ) {
+        if (*part=='.' && (strncasecmp(part,".gitignore",10) || (part[10] && part[10]!='/'))) return false;
+        part=strchr(part,'/');
+        if (part) ++part;
+    }
+    return true;
+}
+
+static bool below(const char *name, const char *dir) {
+    size_t n=strlen(dir);
+    return n && !strncasecmp(name,dir,n) && name[n]=='/';
+}
+
+/* Canonicalize destinations in the standalone receipt folder so changing
+ * layouts never queues a removal and a replacement for the same file. */
+static bool sd_name(const Package *p, const char *name, char out[257]) {
+    if (!zip_sd_path(name) || !strchr(name,'/')) return false;
+#ifdef IZ_STORE_STANDALONE
+    char home[64];
+    snprintf(home,sizeof home,"switch/%s",p->id);
+    if (below(name,home)) {
+        strcpy(out,name+strlen(home)+1);
+        return true;
+    }
+#else
+    (void)p;
+#endif
+    out[0]='/';
+    strcpy(out+1,name);
+    return true;
+}
+
+/* The catalog selects the exact executable, including any platform wrapper.
+ * Match a complete directory component, never a substring like "myswitch/". */
+const char *zip_sd_member(const char *member) {
+    for (const char *part=member; part; ) {
+        if (!strncasecmp(part,"switch/",7)) return part;
+        part=strchr(part,'/');
+        if (part) ++part;
+    }
+    return NULL;
+}
+
+bool nro_target(const Package *p, char target[STORE_PATH]) {
+    const char *file=p->files[0].name;
+    char dest[STORE_PATH];
+    bool custom=strcmp(file,"launcher.nro")!=0;
+    if (p->sd_layout) {
+        const char *member=zip_sd_member(p->zip_member);
+        if (!member) return false;
+        const char *leaf=strrchr(member,'/')+1;
+        snprintf(dest,sizeof dest,"%.*s%s",(int)(leaf-member),member,custom ? file : leaf);
+    } else if (custom) {
+        snprintf(dest,sizeof dest,"switch/%s/%s",p->id,file);
+    } else {
+#ifdef IZ_STORE_STANDALONE
+        snprintf(target,STORE_PATH,"%s.nro",p->id);
+#else
+        strcpy(target,"launcher.nro");
+#endif
+        return true;
+    }
+    return sd_name(p,dest,target);
+}
+
+/* Never grant a ZIP access to the whole SD card. In addition to the
+ * program folder, recognize app-specific directories such as /retroarch/
+ * or /switch/kodi/ beside a flat /switch/kodi.nro. */
+static bool data_allowed(const Package *p, const char *name) {
+    const char *member=zip_sd_member(p->zip_member);
+    if (!member) return false;
+    const char *first=member+7, *slash=strrchr(member,'/');
+    const char *leaf=slash+1, *ext=strrchr(leaf,'.');
+    if (!ext) return false;
+    if (slash>first && !strncasecmp(member,name,(size_t)(slash-member)+1)) return true;
+    const char *data=!strncasecmp(name,"switch/",7) ? name+7 : name;
+    size_t n=strcspn(data,"/");
+    if (!n || !data[n]) return false;
+    return below(data,p->id) ||
+           (n==(size_t)(ext-leaf) && !strncasecmp(data,leaf,n)) ||
+           (slash>first && n==strcspn(first,"/") && !strncasecmp(data,first,n));
+}
+
 static void *zip_alloc(void *opaque, size_t count, size_t unit) {
     (void)opaque;
     return unit && count <= 16u*1024u*1024u/unit ? malloc(count*unit) : NULL;
@@ -111,6 +206,12 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
                             ZipEntry *entries, unsigned *count, char *out) {
     const char *slash = strrchr(p->zip_member,'/');
     size_t prefix = slash ? (size_t)(slash+1-p->zip_member) : 0;
+    bool sd=p->sd_layout;
+    if (sd) {
+        const char *member=zip_sd_member(p->zip_member);
+        if (!member) return fail(out,"Missing switch folder in the selected ZIP path.");
+        prefix=(size_t)(member-p->zip_member);
+    }
     unsigned launchers = 0;
     for (unsigned i=0; i<reader->archive.m_total_files; ++i) {
         mz_zip_archive_file_stat stat;
@@ -128,20 +229,36 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
             stat.m_is_encrypted || !stat.m_is_supported || stat.m_uncomp_size > RELEASE_MAX_FILE_BYTES)
             return fail(out,"Unsafe path, unsupported entry or file over 512 MiB in ZIP.");
         if (strncmp(name,p->zip_member,prefix)) {
-            if (stat.m_is_directory || omit_document(name)) continue;
+            if (sd || stat.m_is_directory || omit_document(name)) continue;
             return fail(out,"ZIP contains resources outside the app folder.");
         }
         const char *relative = name+prefix;
         if (!strncmp(relative,"__MACOSX/",9) || !strcmp(relative,"__MACOSX") || !strcmp(relative,".DS_Store")) continue;
+        if (sd && stat.m_is_directory && !data_allowed(p,relative)) continue;
+        if (sd && (!strchr(relative,'/') &&
+            (omit_document(relative) || !strcasecmp(relative,"INSTALL.txt") || !strcasecmp(relative,"SHA256SUMS")))) continue;
         bool main = !strcmp(name,p->zip_member);
         if (main) {
             if (stat.m_is_directory || stat.m_uncomp_size != p->files[0].bytes)
                 return fail(out,"The NRO size does not match the catalog.");
             ++launchers;
-        } else if (!zip_resource_path(relative,launcher))
-            return fail(out,"ZIP conflicts with the application launcher or store metadata.");
+        }
         ZipEntry *entry = &entries[(*count)++];
-        strcpy(entry->name,main ? launcher : relative);
+        if (main) strcpy(entry->name,launcher);
+        else if (sd) {
+            if (!data_allowed(p,relative) || !sd_name(p,relative,entry->name)) {
+                snprintf(out,STORE_MESSAGE,"ZIP path outside recognized app folders: %.108s",relative);
+                return false;
+            }
+        } else {
+            if (!zip_resource_path(relative,launcher))
+                return fail(out,"ZIP conflicts with the application launcher or store metadata.");
+            const char *end=strrchr(launcher,'/');
+            int len=snprintf(entry->name,sizeof entry->name,"%.*s%s",end ? (int)(end-launcher+1) : 0,launcher,relative);
+            if (len<0 || len>=(int)sizeof entry->name ||
+                (entry->name[0]=='/' && !zip_sd_path(entry->name+1)))
+                return fail(out,"Unsafe or overly long ZIP resource path.");
+        }
         entry->launcher=main; entry->index=i; entry->bytes=stat.m_uncomp_size;
         entry->directory=stat.m_is_directory;
         reader->total+=entry->bytes;
@@ -169,16 +286,47 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
     return true;
 }
 
+static bool open_directory(ZipReader *reader, uint64_t bytes) {
+    reader->archive.m_pRead=read_zip;
+    reader->archive.m_pIO_opaque=reader;
+    reader->archive.m_pAlloc=zip_alloc;
+    reader->archive.m_pFree=zip_free;
+    reader->archive.m_pRealloc=zip_resize;
+    return mz_zip_reader_init(&reader->archive,bytes,MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY)
+           && reader->archive.m_total_files<=32768;
+}
+
+/* Only needed when updating an existing 0.9.x installation. Keep its
+ * folder (and nearby saves) if every payload still fits beside the NRO.
+ * The normal extraction pass always performs the full safety checks. */
+bool zip_app_local(const char *source, const Package *p, Progress progress) {
+    const char *slash=strrchr(p->zip_member,'/');
+    if (!slash) return false;
+    size_t prefix=(size_t)(slash+1-p->zip_member);
+    ZipReader reader={.progress=progress};
+    reader.source=fopen(source,"rb");
+    if (!reader.source) return false;
+    bool local=open_directory(&reader,p->zip_bytes);
+    for (unsigned i=0;local && i<reader.archive.m_total_files;++i) {
+        mz_zip_archive_file_stat stat;
+        if (!mz_zip_reader_file_stat(&reader.archive,i,&stat)) { local=false; break; }
+        const char *name=stat.m_filename;
+        while (!strncmp(name,"./",2)) name+=2;
+        local=stat.m_is_directory || !strncmp(name,p->zip_member,prefix) || omit_document(name);
+    }
+    mz_zip_reader_end(&reader.archive);
+    fclose(reader.source);
+    return local;
+}
+
 bool zip_visit(const char *source, const Package *p, const char *launcher,
                Progress progress, ZipVisitor visit, void *context, char out[STORE_MESSAGE]) {
     ZipReader reader={.progress=progress};
     reader.source=fopen(source,"rb");
     if (!reader.source) return fail(out,"Could not open the ZIP on SD.");
-    reader.archive.m_pRead=read_zip; reader.archive.m_pIO_opaque=&reader;
-    reader.archive.m_pAlloc=zip_alloc; reader.archive.m_pFree=zip_free; reader.archive.m_pRealloc=zip_resize;
-    bool ok=mz_zip_reader_init(&reader.archive,p->zip_bytes,MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY);
+    bool ok=open_directory(&reader,p->zip_bytes);
     unsigned count=0, files=reader.archive.m_total_files;
-    ZipEntry *entries=ok && files && files<=32768 ? calloc(files,sizeof *entries) : NULL;
+    ZipEntry *entries=ok && files ? calloc(files,sizeof *entries) : NULL;
     if (!entries) ok=fail(out,"Invalid ZIP or ZIP directory too large.");
     if (ok) ok=collect_members(&reader,p,launcher,entries,&count,out);
     for (unsigned i=0;ok && i<count;++i) ok=visit(&reader,&entries[i],context,out);

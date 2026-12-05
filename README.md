@@ -38,15 +38,17 @@ IZ2S Cheese runs from its own module. At startup, IZ2S Cheese checks that the la
 - **From IZ2S Platform on PC.** Connect the console via PC Link, open **App library → Add app**, and select [`iz2s-cheese.iza`](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.iza). If the import is still queued, open **Add App** on the console.
 - **From microSD.** Copy the same file to `/iz2s/modules/iz2s-cheese/launcher.iza` and open the **IZ2S Cheese** tile.
 
-IZ2S Cheese installs apps to `/iz2s/modules/<id>/launcher.iza` or `/iz2s/modules/<id>/launcher.nro`.
+By default, IZ2S Cheese installs apps to `/iz2s/modules/<id>/launcher.iza` or `/iz2s/modules/<id>/launcher.nro`.
 
 ### Install on kaiHEN
 
-Copy [`iz2s-cheese.nro`](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro`. Launch **IZ2S Cheese** from the homebrew menu. IZ2S Cheese installs apps to `/switch/<id>/<id>.nro`. IZA apps require IZ2S Platform.
+Copy [`iz2s-cheese.nro`](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro`. Launch **IZ2S Cheese** from the homebrew menu. By default, IZ2S Cheese installs apps to `/switch/<id>/<id>.nro`. IZA apps require IZ2S Platform.
+
+Cheese 0.10.0 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, both editions recognize the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs
 
-On a fresh installation, Cheese 0.9.0 automatically loads the Switch 2 Homebrew Catalog at startup. [IZSTORE4 feed](https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-v4.tsv)
+On a fresh installation, Cheese automatically loads the Switch 2 Homebrew Catalog at startup. [IZSTORE4 feed](https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-v4.tsv)
 
 Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search and return to the category and app you were browsing. **ZL** switches between the full sidebar and the compact icon view.
 
@@ -66,7 +68,7 @@ Open an app and choose **Install** to download and install it. **Updates** shows
 
 Create a separate public GitHub repository. Put `catalog.tsv` and `artwork.bin` at the root of the `main` branch. Open `catalog.tsv`, click **Raw**, and copy the URL into IZ2S Cheese.
 
-See the [catalog format](docs/catalog-format.md) to list IZA releases and their companion files.
+See the [catalog format](docs/catalog-format.md) for IZA, NRO and ZIP examples.
 
 ## Update IZ2S Cheese
 
@@ -80,7 +82,7 @@ If your current IZA installation uses a separate `.izdata` engine, install the n
 
 - **Cheese NRO.** The `.nro` contains the program, fonts and icons.
 - **Cheese IZA.** The `.iza` contains the executable, launcher metadata, shaders, fonts and icons. App library, microSD installation and the updater all use the same file.
-- **Other apps** may require game data, BIOS or firmware supplied by the user. Cheese 0.9.0 prefers a standalone NRO. For ZIP-only releases, compatible catalogs can install the NRO and the resources in its folder together. Each download and each extracted file can be up to 512 MiB. [Catalog format](docs/catalog-format.md#list-a-zip-only-nro-release)
+- **Other apps** may require game data, BIOS or firmware supplied by the user. Cheese prefers a standalone NRO. For ZIP-only releases, compatible catalogs can install the NRO and its resources together. Each download and each extracted file can be up to 512 MiB. [Catalog format](docs/catalog-format.md#list-a-zip-only-nro-release)
 
 Both editions contain their own application code. IZA uses SDK services for networking, TLS, the system keyboard and threads. Catalogs and artwork are published separately.
 

@@ -169,7 +169,7 @@ static bool app_line(Package *app, char *line) {
            field(app->description, sizeof app->description, values[6]);
 }
 
-static bool file_line(Package *app, char *line, bool receipt) {
+static bool file_line(Package *app, char *line, bool receipt, bool extended) {
     char *values[4];
     bool executable = app->count == 0;
     if (app->count >= STORE_MAX_FILES || (!executable && app->kind != PACKAGE_IZM) ||
@@ -177,7 +177,13 @@ static bool file_line(Package *app, char *line, bool receipt) {
     char expected[80];
     if (executable) snprintf(expected, sizeof expected, "launcher.%s", store_extension(app->kind));
     else snprintf(expected, sizeof expected, "asset-%s.izdata", values[1]);
-    if (strcmp(values[2], expected)) return false;
+    if (strcmp(values[2], expected)) {
+        const char *name = values[2], *ext = strrchr(name,'.');
+        if (!extended || !executable || (app->kind != PACKAGE_NRO && app->kind != PACKAGE_ZIP_NRO) ||
+            !strcmp(app->id,"iz2s-cheese") || !ext || ext == name || strcasecmp(ext,".nro") ||
+            strchr(name,'/') || *name == '.' || !zip_safe_path(name) || !field(expected,sizeof expected,name))
+            return false;
+    }
     for (unsigned i = 0; i < app->count; ++i)
         if (!strcmp(app->files[i].name, expected)) return false;
     size_t digits = strspn(values[0], "0123456789");
@@ -304,6 +310,20 @@ static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool r
         if ((zip_catalog || receipt) && !strncmp(line,"zip\t",4)) {
             if (!zip_line(package,line+4))
                 return catalog_error_at(out,number,"Invalid ZIP size, SHA-256 or NRO path.");
+            /* Old receipts used app-local extraction even for switch/... members.
+             * Only a catalog entry opts into automatic layout detection. */
+            package->sd_layout = !receipt && zip_sd_member(package->zip_member)!=NULL;
+        } else if (receipt && !strncmp(line,"layout\tsd\t",10)) {
+            const char *member=zip_sd_member(package->zip_member);
+            if (!member || package->sd_layout) return false;
+            size_t prefix=(size_t)(member-package->zip_member);
+            if (prefix ? (strlen(line+10)!=prefix-1 || strncmp(line+10,package->zip_member,prefix-1))
+                       : strcmp(line+10,".")) return false;
+            package->sd_layout=true;
+        } else if (receipt && package->sd_layout && !strncmp(line,"folder\t",7)) {
+            /* Early local builds recorded data roots here. The file manifest
+             * already tracks each installed resource for updates and removal. */
+            if (!zip_sd_path(line+7)) return false;
         } else if (online_catalog && !strncmp(line, "repository\t", 11)) {
             if (package->repository[0] || !repository_url(line + 11))
                 return catalog_error_at(out,number,"Invalid or repeated repository URL.");
@@ -319,7 +339,7 @@ static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool r
             if (!digits || digits > 9 || size[digits]!='\t' || !strtoull(size,NULL,10) ||
                 strtoull(size,NULL,10)>RELEASE_MAX_FILE_BYTES)
                 return catalog_error_at(out,number,"Invalid file size. Use bytes, up to 512 MiB.");
-            if (!file_line(package, line + 5, receipt))
+            if (!file_line(package, line + 5, receipt, zip_catalog || receipt))
                 return catalog_error_at(out,number,"Invalid file row. Check SHA-256, filename and column count.");
         } else return catalog_error_at(out,number,"Unknown row. Check the record type and tab separators.");
     }
@@ -546,9 +566,67 @@ static void module_paths(const Store *store, const Package *app, char dir[STORE_
     path(active, "%s/%s.nro", dir, app->id);
     path(backup, "%s/.izstore-backup", dir);
 #else
-    path(active, "%s/%s", dir, app->files[0].name);
+    path(active, "%s/launcher.%s", dir, store_extension(app->kind));
     path(backup, "%s/.izstore-backup.%s", dir, store_extension(app->kind));
 #endif
+}
+
+static bool named_nro(const Package *p) {
+    return (p->kind==PACKAGE_NRO || p->kind==PACKAGE_ZIP_NRO) &&
+           (p->sd_layout || strcmp(p->files[0].name,"launcher.nro"));
+}
+
+static bool legacy_zip_update(const Package *next, const Package *previous) {
+    return next->sd_layout && previous->kind==PACKAGE_ZIP_NRO && !named_nro(previous) &&
+           !strcmp(next->files[0].name,"launcher.nro") && !strcmp(previous->zip_member,next->zip_member);
+}
+
+bool store_custom_destination(const Package *p, char out[STORE_PATH]) {
+    char dest[STORE_PATH];
+    if (!named_nro(p) || !nro_target(p,dest)) return false;
+    return dest[0]=='/' ? path(out,"%s",dest) : path(out,INSTALL_DIR "/%s/%s",p->id,dest);
+}
+
+#define LAUNCH_PATH ".izstore-launch-path"
+
+/* Resolve journal paths relative to the receipt folder or the SD mount.
+ * Validate every parent before reading, writing or recovering across folders. */
+static bool bundle_target(const char *live, const char *name, char target[STORE_PATH], bool create) {
+    size_t start=strlen(live);
+    if (*name=='/') {
+        const char *id=strrchr(live,'/');
+        if (!id || (size_t)(id-live)<strlen(INSTALL_DIR) || !zip_sd_path(name+1) ||
+            !strchr(name+1,'/')) return false;
+        start=(size_t)(id-live)-strlen(INSTALL_DIR);
+        if (strncmp(live+start,INSTALL_DIR "/",strlen(INSTALL_DIR)+1) ||
+            !path(target,"%.*s%s",(int)start,live,name)) return false;
+    } else if (!zip_safe_path(name) || !path(target,"%s/%s",live,name)) return false;
+    for (char *p=target+start+1; *p; ++p) {
+        if (*p!='/') continue;
+        *p=0;
+        struct stat st;
+        bool ok=create ? folder(target) : (lstat(target,&st)==0 ? S_ISDIR(st.st_mode) : errno==ENOENT);
+        *p='/';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/* Resolve the last committed destination even if today's catalog renamed it. */
+static bool installed_path(const char *live, const Package *p, char active[STORE_PATH]) {
+    if (p->kind==PACKAGE_IZM || !strcmp(p->id,"iz2s-cheese")) return true;
+    char marker[STORE_PATH], name[768];
+    if (!path(marker,"%s/" LAUNCH_PATH,live)) return false;
+    FileState state=file_state(marker);
+    if (state==ABSENT) return true;
+    if (state!=REGULAR) return false;
+    FILE *f=fopen(marker,"rb");
+    if (!f) return false;
+    bool ok=fgets(name,sizeof name,f) && trim_line(name) && fgetc(f)==EOF && !ferror(f);
+    if (fclose(f) || !ok) return false;
+    const char *ext=strrchr(name,'.');
+    return ext && !strcasecmp(ext,".nro") && (*name!='/' || !strncmp(name,"/switch/",8)) &&
+           bundle_target(live,name,active,false) && file_state(active)==REGULAR;
 }
 
 static void cleanup_old(const char *directory, const Package *previous, const Package *next);
@@ -642,6 +720,8 @@ static bool numeric_version(const char *v) {
 static InstallState compare_builds(const Package *previous, const Package *candidate) {
     if ((previous->kind == PACKAGE_ZIP_NRO) == (candidate->kind == PACKAGE_ZIP_NRO) &&
         !strcmp(previous->files[0].digest, candidate->files[0].digest) &&
+        !strcmp(previous->files[0].name,candidate->files[0].name) &&
+        !strcmp(previous->zip_member,candidate->zip_member) &&
         (candidate->kind != PACKAGE_ZIP_NRO ||
          (previous->kind == PACKAGE_ZIP_NRO && !strcmp(previous->zip_digest,candidate->zip_digest))))
         return INSTALLED;
@@ -686,6 +766,7 @@ static bool self_update_available(const Store *store, const Package *package) {
 }
 
 void store_refresh(const Store *store, App *app) {
+    app->legacy_zip_path = false;
     app->installed_version[0] = '\0';
     if (is_store_entry(&app->package)) {
         app->state = SELF_ENTRY;
@@ -699,8 +780,21 @@ void store_refresh(const Store *store, App *app) {
 #endif
     char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH];
     module_paths(store, &app->package, directory, active, backup);
-    if (!bundle_recover(directory) || !recover(directory, active, backup, &app->package)) { app->state = UNAVAILABLE; return; }
+    if (!bundle_recover(directory) || !installed_path(directory,&app->package,active) ||
+        !recover(directory, active, backup, &app->package)) { app->state = UNAVAILABLE; return; }
     FileState state = file_state(active);
+    if (state==ABSENT && named_nro(&app->package)) {
+        char name[STORE_PATH];
+        if (!nro_target(&app->package,name) || !bundle_target(directory,name,active,false)) {
+            app->state=UNAVAILABLE;
+            return;
+        }
+        FileState custom=file_state(active);
+        if (custom!=ABSENT) {
+            app->state=custom==REGULAR ? EXTERNAL : UNAVAILABLE;
+            return;
+        }
+    }
 #ifdef IZ_STORE_STANDALONE
     if (state == ABSENT) {
         FileState flat = flat_install(store, &app->package);
@@ -720,6 +814,7 @@ void store_refresh(const Store *store, App *app) {
 #endif
     App receipt;
     if (!read_receipt(directory, &app->package, active, &receipt)) { app->state = EXTERNAL; return; }
+    app->legacy_zip_path = legacy_zip_update(&app->package,&receipt.package);
     strcpy(app->installed_version, receipt.package.version);
     app->state = compare_builds(&receipt.package, &app->package);
     if (app->state != INSTALLED) return;
@@ -964,6 +1059,11 @@ bool store_read_installed_icon(const Store *store, const App *app, uint32_t *pix
         return false;
     char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH], sidecar[STORE_PATH];
     module_paths(store, &app->package, directory, active, backup);
+    if (!installed_path(directory,&app->package,active)) return false;
+    if (app->state==EXTERNAL && named_nro(&app->package) && file_state(active)==ABSENT) {
+        char name[STORE_PATH];
+        if (!nro_target(&app->package,name) || !bundle_target(directory,name,active,false)) return false;
+    }
     if (path(sidecar, "%s/.izcheese-icon.rgba", directory)) {
         FILE *file = control_read(sidecar);
         if (file) {
@@ -1687,6 +1787,13 @@ static bool receipt_rows(FILE *file, const Package *package) {
     if (ok && package->kind == PACKAGE_ZIP_NRO)
         ok = fprintf(file,"zip\t%llu\t%s\t%s\n",(unsigned long long)package->zip_bytes,
                      package->zip_digest,package->zip_member) > 0;
+    if (ok && package->sd_layout) {
+        const char *member=zip_sd_member(package->zip_member);
+        if (!member) return false;
+        int prefix=(int)(member-package->zip_member);
+        ok = prefix ? fprintf(file,"layout\tsd\t%.*s\n",prefix-1,package->zip_member)>0
+                    : fprintf(file,"layout\tsd\t.\n")>0;
+    }
     return ok;
 }
 
@@ -1834,11 +1941,13 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
     char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH], stage[STORE_PATH], base[STORE_PATH];
     module_paths(store, &package, directory, active, backup);
     path(base, "%s" INSTALL_DIR, store->root);
+    if (!folder(base) || !bundle_recover(directory) || !folder(directory) ||
+        !installed_path(directory,&package,active))
+        return message(out,"Cannot access the app folder or recover its installed executable. Check the SD card.");
 #ifdef IZ_STORE_STANDALONE
     if (file_state(active) == ABSENT && file_state(backup) == ABSENT && flat_install(store, &package) != ABSENT)
         return message(out, "A separate copy already exists in /switch.");
 #endif
-    if (!folder(base) || !bundle_recover(directory) || !folder(directory)) return message(out, "Could not create the application folder.");
 #ifndef IZ_STORE_STANDALONE
     if (conflict(directory, &package)) return message(out, "The application folder has conflicting files.");
 #endif
@@ -1858,10 +1967,12 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
     InstallState change = exists && !self ? compare_builds(&old.package, &package) : NOT_INSTALLED;
     if (change == NEWER_INSTALLED) return message(out, "A newer version is already installed.");
 
-    if (package.kind == PACKAGE_ZIP_NRO || old.package.kind == PACKAGE_ZIP_NRO) {
+    if (package.kind == PACKAGE_ZIP_NRO || old.package.kind == PACKAGE_ZIP_NRO ||
+        named_nro(&package) || named_nro(&old.package)) {
         if (!bundle_apply(store,&package,&old.package,directory,active,progress,false,out)) return false;
 #ifndef IZ_STORE_STANDALONE
-        sync_installed_nro_icon(store,&package,active);
+        module_paths(store,&package,directory,active,backup);
+        if (installed_path(directory,&package,active)) sync_installed_nro_icon(store,&package,active);
 #endif
         return true;
     }
@@ -1963,10 +2074,11 @@ bool store_remove(const Store *store, const App *app, char out[STORE_MESSAGE]) {
     char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH];
     module_paths(store, &app->package, directory, active, backup);
     App receipt;
-    if (!bundle_recover(directory) || !recover(directory, active, backup, &app->package) ||
+    if (!bundle_recover(directory) || !installed_path(directory,&app->package,active) ||
+        !recover(directory, active, backup, &app->package) ||
         !read_receipt(directory, &app->package, active, &receipt))
         return message(out, "This copy is managed outside this store.");
-    bool bundled = receipt.package.kind == PACKAGE_ZIP_NRO;
+    bool bundled = receipt.package.kind == PACKAGE_ZIP_NRO || named_nro(&receipt.package);
     if (bundled) {
         if (!bundle_apply(store,&receipt.package,&receipt.package,directory,active,(Progress){0},true,out)) return false;
     } else if (unlink(active) || !commit(directory)) return message(out, "Could not remove the application.");

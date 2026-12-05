@@ -1,0 +1,13 @@
+IZSTORE4
+app	sphaira	nro-zip	1.1.1	Sphaira	NaGaa95	Tools	Homebrew menu. Installs the Switch 2 build from the nx2 folder.
+file	4631489	dd07a133d8f66ccf7af6819cb08ba7429866b63b6936c9dd10b3ba886fd55123	launcher.nro
+zip	4433180	776eed26cfc46545e07ab04379761eec787dbad1fecde09321cc35ff9dbfc9df	nx2/switch/sphaira/sphaira.nro
+github	https://github.com/NaGaa95/sphaira/releases/download/1.1.1/sphaira.zip
+app	kodi	nro-zip	0.3.0-rev39e	Kodi	ignotusbucius	Media	Media center with its supporting files under switch/kodi.
+file	74692027	d42211ba1625932e2cd111bd93996d6e207c0da2aefda17a2ecf0609a1653426	launcher.nro
+zip	75260928	e3f355ab9c827be2a8afe8dcc97539a169e96af6ffa27c1d36b4840106fa260c	switch/kodi.nro
+github	https://github.com/ignotusbucius/kodi-ns2/releases/download/v0.3.0-rev39e/kodi-ns2-rev39e.zip
+app	retroarch	nro-zip	0.5.1	RetroArch	NerdsMcGee	Emulators	Emulator frontend with cores and assets in the retroarch folder.
+file	35607974	46db69e685052f0cad7cf9a1f8e84fa29c23c6be5882c437d8069054f3dba306	launcher.nro
+zip	468122819	ffb4647be2f150c464fe7a7a34ee278c71d511185790394922c7971b805f9ea5	switch/retroarch/retroarch_switch.nro
+github	https://github.com/NerdsMcGee/retroarch-s2/releases/download/switch2-v0.5.1/retroarch-switch2-v0.5.1.zip

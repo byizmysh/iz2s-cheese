@@ -1,6 +1,6 @@
 # Catalog format
 
-Save the catalog as UTF-8, with one record per line, literal tabs between fields, and a final newline for older readers. Cheese 0.9.1 and later also accept UTF-8 BOM, blank rows, and a final record without a newline. Cheese 0.9.0 reads `IZSTORE1` through `IZSTORE4`. Use `IZSTORE4` for ZIP packages and keep the existing feed URL for older clients. There is no fixed application-count limit.
+Save the catalog as UTF-8, with one record per line, literal tabs between fields, and a final newline for older readers. Cheese 0.9.1 and later also accept UTF-8 BOM, blank rows, and a final record without a newline. Cheese 0.9.0 reads `IZSTORE1` through `IZSTORE4`. Use `IZSTORE4` for ZIP packages. Cheese 0.10.0 reads the same feed and recognizes SD layouts automatically. There is no fixed application-count limit.
 
 With `IZSTORE3`, repeat the `app` group with the same ID once per build: one `iza` and one `nro`. Each build has its own version, `file` rows and `github` URL. Repeating the same ID and kind is invalid. Only one card is displayed. IZ2S prefers IZA for a new installation and keeps an existing NRO selectable for updates and removal. kaiHEN selects NRO and hides IZA-only apps. Artwork remains one image per ID. The old `IZSTORE2` format continues to require unique IDs.
 
@@ -37,11 +37,31 @@ zip	<archive-bytes>	<archive-sha256>	switch/demo/demo.nro
 github	https://github.com/OWNER/REPO/releases/download/v1.0/demo.zip
 ```
 
-In this example, `switch/demo/data/theme.bin` becomes `data/theme.bin` beside the installed executable. Cheese supports stored and deflated entries and verifies the archive, the extracted NRO and the entries’ CRCs. Use relative ASCII paths within the app folder. Dependencies that must be written elsewhere on the SD card require separate installation. For an offline feed, omit the `github` row and put `package.zip` in `/iz2s/iz2s-cheese/payloads/<id>/<nro-sha256>/`.
+In this example, `switch/demo/data/theme.bin` becomes `data/theme.bin` beside the installed executable. Cheese supports stored and deflated entries and verifies the archive, the extracted NRO and the entries’ CRCs. Use relative ASCII paths. Cheese 0.9.x can install resources beside the selected executable. Cheese 0.10.0 also recognizes the SD layouts described below. For an offline feed, omit the `github` row and put `package.zip` in `/iz2s/iz2s-cheese/payloads/<id>/<nro-sha256>/`.
 
 If enabled catalogs list both forms under the same ID, the direct NRO wins regardless of catalog order. Cheese can offer an update when only the ZIP resources change. Updates and removal preserve user-created files and locally modified resources. An interrupted installation is recovered the next time Cheese opens the app catalog.
 
 The [SD Bench sample catalog](examples/sd-bench/catalog.tsv) uses the official 1.0.0 ZIP. To try it from SD, save the file as `catalog.tsv` in the catalog folder shown in Cheese and enable **Catalogs → SD card**.
+
+### Automatic ZIP layouts in IZSTORE4
+
+Keep the existing `file`, `zip` and `github` rows. Cheese 0.10.0 uses the exact NRO path from `zip` to locate the SD root. The [sample catalog](examples/sd-layout/catalog.tsv) uses ordinary IZSTORE4 records for all three examples.
+
+| NRO path in the ZIP | What Cheese installs |
+| --- | --- |
+| `nx2/switch/sphaira/sphaira.nro` | Selects the `nx2` subtree, strips that prefix and installs `/switch/sphaira/sphaira.nro`. |
+| `switch/kodi.nro` | Keeps the flat executable and installs its data under `/switch/kodi/`. |
+| `switch/retroarch/retroarch_switch.nro` | Preserves the executable name and installs matching resources under `/retroarch/`. |
+
+Both editions recognize the app folder and data folders named after the app ID, the first app folder under `switch/` or the NRO filename without its extension. These data folders may be at the SD root or under `switch/`. Cheese skips common root documentation and rejects unrelated files, protected paths, links, traversal and conflicting files. Archives without a `switch/` component retain app-local extraction.
+
+Cheese reads older installation receipts. When updating a 0.9.x ZIP with the same member path, Cheese keeps the old installation folder if the payload still fits there. A package that needs additional directories can move to its SD layout. User-created files and edited resources remain in their original locations. Older clients can read the same ZIP records but may be unable to install multi-folder archives.
+
+### Custom NRO names
+
+For ZIP releases with a `switch/` path, leave `launcher.nro` in the `file` row. Cheese uses the original name from the archive. For a direct NRO with a required filename, Cheese 0.10.0 also accepts a safe ASCII filename ending in `.nro` in the existing `file` column (up to 79 bytes, no directory separators). For example, `chromium-nx2.nro` under ID `chromium-nx` installs to `/switch/chromium-nx/chromium-nx2.nro`. An explicit name can also override a ZIP filename.
+
+**Compatibility.** Keep `launcher.nro` in shared feeds that serve 0.9.x. Those clients reject a custom name in the `file` column. Cheese itself requires its standard path for self-update.
 
 ### List an IZA release
 
@@ -85,4 +105,4 @@ Reserve `iz2s-cheese` for IZ2S Cheese itself. Use an official release URL of the
 
 ## Dependency limits
 
-Additional IZA `file` records are content-addressed companion assets installed beside `launcher.iza`. Use `nro` for a standalone executable and `nro-zip` for a ZIP-only release with app-local resources. List any external requirements in the description.
+Additional IZA `file` records are content-addressed companion assets installed beside `launcher.iza`. Use `nro` for a standalone executable and `nro-zip` for a ZIP-only release. List any external requirements in the description.

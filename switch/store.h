@@ -41,6 +41,7 @@ typedef struct {
     char repository[RELEASE_URL_MAX];
     uint64_t zip_bytes;
     char zip_digest[65], zip_member[256];
+    bool sd_layout;
     PackageKind kind;
     unsigned count;
     uint32_t owned;
@@ -50,6 +51,7 @@ typedef struct {
 typedef struct {
     Package package;
     InstallState state;
+    bool legacy_zip_path;
     char installed_version[24];
     int icon;
     unsigned catalog;
@@ -105,6 +107,7 @@ void store_sync_icon_pixels(const Store *store, const App *app, const void *rgba
 bool store_read_installed_icon(const Store *store, const App *app, uint32_t *pixels);
 bool store_install(const Store *store, const App *app, Progress progress, char message[STORE_MESSAGE]);
 bool store_remove(const Store *store, const App *app, char message[STORE_MESSAGE]);
+bool store_custom_destination(const Package *p, char out[STORE_PATH]);
 const char *store_extension(PackageKind kind);
 void store_repository(const Package *package, char url[RELEASE_URL_MAX]);
 

@@ -49,6 +49,12 @@ int main(int argc,char **argv) {
     store_set_running_iza("0.8.7");
 #endif
     store_refresh(&store,app);assert(app->state==UPDATE_AVAILABLE);
+    assert(store_can_check_automatically(&store));
+    Store empty={0};
+    assert(store_show_update(&empty,app) && empty.count==1);
+    assert(store_show_update(&empty,app) && empty.count==1);
+    assert(empty.apps[0].state==UPDATE_AVAILABLE && store_self_entry(&empty)==&empty.update);
+    store_clear(&empty);
     /* The settings updater uses its checked release, outside the catalog array. */
     store.update=*app;store.update_checked=true;app=&store.update;
     assert(store_self_entry(&store)==app);

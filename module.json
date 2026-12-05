@@ -5,8 +5,8 @@
   "id": "iz2s-cheese",
   "installationDirectory": "iz2s-cheese",
   "name": "IZ2S Cheese",
-  "version": "0.9.1",
-  "moduleVersion": "0.9.1",
+  "version": "0.10.0",
+  "moduleVersion": "0.10.0",
   "author": "IZMYSH",
   "platforms": [
     "linux-x64",
