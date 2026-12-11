@@ -113,7 +113,7 @@ void iz_store_run_task(void *context) {
         if (task->command == REFRESH) mode = CATALOG_REFRESH;
         if (task->command == OPEN_CATALOGS) mode = CATALOG_CHECK;
         task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings, mode, task->message);
-        task->result_ready = true;
+        task->result_ready = task->ok || task->result->count || task->command != REFRESH;
         refresh_apps(task->result);
         if (task->current->update_checked && !store_show_update(task->result,&task->current->update)) {
             task->ok = false;
@@ -131,13 +131,10 @@ void iz_store_run_task(void *context) {
             }
         }
         if (task->command == FETCH_LIST || task->command == STARTUP_CHECK) {
-            if (!store_clone(task->result, task->current)) {
-                task->ok = false; snprintf(task->message, sizeof task->message, "Not enough memory for catalog.");
-                atomic_store(&task->done, true); return;
-            }
-            task->result_ready = true;
+            store_clear(task->result);
             snprintf(task->result->root, sizeof task->result->root, "%s", SD_ROOT);
             task->ok = store_fetch_list(task->result, &task->settings, task->message);
+            task->result_ready = task->ok || task->result->count;
             refresh_apps(task->result);
             if (task->current->update_checked) store_show_update(task->result,&task->current->update);
             if (task->command == STARTUP_CHECK) write_report(task, task->message);
@@ -145,10 +142,10 @@ void iz_store_run_task(void *context) {
     } else if (task->command == AUTO_UPDATE_CHECK) {
         store_clear(task->result);
         strcpy(task->result->root,task->current->root);
-        task->ok = store_check_update(task->result,task->message);
+        task->ok = store_check_update(task->result,&task->cancel,task->message);
     } else if (task->command == CHECK_STORE_UPDATE) {
         task->ok = store_clone(task->result, task->current);
-        if (task->ok) task->ok = store_check_update(task->result, task->message);
+        if (task->ok) task->ok = store_check_update(task->result, &task->cancel, task->message);
         else snprintf(task->message, sizeof task->message, "Not enough memory to check updates.");
         task->result_ready = task->ok;
         network_status(task);
@@ -179,6 +176,7 @@ static bool start_task(Task *task, Thread *thread, View *view, const Store *stor
     task->current = store;
     task->result = next;
     task->command = command;
+    task->message[0] = 0;
     task->settings = view->settings;
     task->app = command == UPDATE_STORE ? store_self_entry(store) :
         view->count ? &store->apps[view->visible[view->cursor]] : NULL;
@@ -520,6 +518,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     if (command != NO_JOB && !view->busy) {
         if (session->checking_release) {
             session->pending = command;
+            atomic_store(&task->cancel, true);
             view->busy = true;
             strcpy(view->message,"Finishing the Cheese update check...");
         } else start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],command);
@@ -539,6 +538,7 @@ static bool step(Session *session, unsigned pressed) {
 
 static void close_session(Session *session) {
     if (session->view.busy || session->checking_release) {
+        atomic_store(&session->task.cancel, true);
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
         session->view.busy = false;

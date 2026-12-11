@@ -43,7 +43,11 @@ static bool hash_close(Hash *hash, uint8_t *digest) {
 #endif
 
 static const char signature[] = "IZSTORE1";
-enum { BLOCK_SIZE = 128 * 1024 };
+enum {
+    BLOCK_SIZE = 128 * 1024,
+    CATALOG_DOWNLOAD_LIMIT = 8 * 1024 * 1024,
+    ARTWORK_DOWNLOAD_LIMIT = RELEASE_MAX_FILE_BYTES
+};
 enum { ICON_BYTES = STORE_ICON_SIZE * STORE_ICON_SIZE * 4, ICON_ID_BYTES = 48 };
 enum { LOCAL_CATALOG = STORE_MAX_CATALOGS };
 typedef enum { ABSENT, REGULAR, OTHER } FileState;
@@ -432,13 +436,25 @@ static bool cancelled(Progress progress) {
     return progress.cancel && atomic_load(progress.cancel);
 }
 
+static bool hash_hex(Hash *hash, char digest[65]) {
+    uint8_t bytes[32];
+    if (!hash_close(hash, bytes)) return false;
+    static const char digits[] = "0123456789abcdef";
+    for (unsigned i = 0; i < sizeof bytes; ++i) {
+        digest[2*i] = digits[bytes[i] >> 4];
+        digest[2*i+1] = digits[bytes[i] & 15];
+    }
+    digest[64] = 0;
+    return true;
+}
+
 static bool transfer(const char *source, FILE *destination, uint64_t bytes, char digest[65],
                      Progress progress, uint64_t done, uint64_t total) {
-    if (file_state(source) != REGULAR || bytes > RELEASE_MAX_FILE_BYTES) return false;
+    if (!bytes || bytes > RELEASE_MAX_FILE_BYTES || file_state(source) != REGULAR) return false;
     FILE *input = fopen(source, "rb");
     if (!input) return false;
     struct stat st;
-    uint8_t *block = malloc(BLOCK_SIZE);
+    uint8_t *block = malloc(bytes < BLOCK_SIZE ? (size_t)bytes : BLOCK_SIZE);
     Hash hash;
     bool ok = block && fstat(fileno(input), &st) == 0 &&
               st.st_size > 0 && (uint64_t)st.st_size == bytes && hash_open(&hash);
@@ -455,10 +471,7 @@ static bool transfer(const char *source, FILE *destination, uint64_t bytes, char
             if (progress.report) progress.report(progress.context, done + offset, total);
         }
         if (fgetc(input) != EOF || ferror(input)) ok = false;
-        uint8_t binary[32];
-        if (!hash_close(&hash, binary)) ok = false;
-        if (ok) for (unsigned index = 0; index < 32; ++index)
-            snprintf(digest + 2 * index, 3, "%02x", binary[index]);
+        if (!hash_hex(&hash, digest)) ok = false;
     }
     free(block);
     return fclose(input) == 0 && ok;
@@ -625,7 +638,7 @@ static bool installed_path(const char *live, const Package *p, char active[STORE
     bool ok=fgets(name,sizeof name,f) && trim_line(name) && fgetc(f)==EOF && !ferror(f);
     if (fclose(f) || !ok) return false;
     const char *ext=strrchr(name,'.');
-    return ext && !strcasecmp(ext,".nro") && (*name!='/' || !strncmp(name,"/switch/",8)) &&
+    return ext && !strcasecmp(ext,".nro") && (*name!='/' || !strncasecmp(name,"/switch/",8)) &&
            bundle_target(live,name,active,false) && file_state(active)==REGULAR;
 }
 
@@ -1000,10 +1013,10 @@ bool store_show_update(Store *store, const App *update) {
     return true;
 }
 
-bool store_check_update(Store *store, char out[STORE_MESSAGE]) {
+bool store_check_update(Store *store, const atomic_bool *cancel, char out[STORE_MESSAGE]) {
     ReleaseBuffer buffer = {.data = malloc(64u * 1024u + 1)};
     if (!buffer.data) return message(out, "Not enough memory to check updates.");
-    bool ok = github_latest_release(release_sink, &buffer, out);
+    bool ok = github_latest_release(release_sink, &buffer, cancel, out);
     App update = {0};
     if (ok) {
         const char *end = json_end(buffer.data, buffer.data + buffer.bytes, 0);
@@ -1387,19 +1400,30 @@ static unsigned read_artwork(FILE *file, const Store *store, const char *url, un
     uint64_t bytes = (uint64_t)count * (ICON_ID_BYTES + ICON_BYTES);
     if (start < 0 || fstat(fileno(file), &info) || info.st_size < start ||
         (uint64_t)(info.st_size - start) != bytes) return 0;
-    unsigned char *seen = store->count ? calloc(store->count, 1) : NULL;
-    if (store->count && !seen) return 0;
+    bool one_icon = wanted < store->count;
+    unsigned char *seen = !one_icon && store->count ? calloc(store->count, 1) : NULL;
+    if (!one_icon && store->count && !seen) return 0;
     unsigned found = 0; bool ok = true;
     for (uint32_t item = 0; ok && item < count; ++item) {
         char id[ICON_ID_BYTES];
         if (fread(id, 1, sizeof id, file) != sizeof id || !memchr(id, 0, sizeof id) || !identifier(id)) { ok = false; break; }
-        unsigned slot = 0;
-        while (slot < store->count && (strcmp(store->apps[slot].package.id, id) ||
-               (catalog != UINT_MAX && store->apps[slot].catalog != catalog))) ++slot;
-        if (slot < store->count) {
-            if (seen[slot]) { ok = false; break; }
-            seen[slot] = 1;
-            if (wanted == UINT_MAX || wanted == slot) ++found;
+        unsigned slot = store->count;
+        if (one_icon) {
+            const App *app = &store->apps[wanted];
+            if (!strcmp(app->package.id, id) && (catalog == UINT_MAX || app->catalog == catalog)) {
+                if (found) { ok=false; break; }
+                slot = wanted;
+                ++found;
+            }
+        } else {
+            slot = 0;
+            while (slot < store->count && (strcmp(store->apps[slot].package.id, id) ||
+                   (catalog != UINT_MAX && store->apps[slot].catalog != catalog))) ++slot;
+            if (slot < store->count) {
+                if (seen[slot]) { ok = false; break; }
+                seen[slot] = 1;
+                ++found;
+            }
         }
         if (pixels && wanted == slot && slot < store->count) {
             if (fread(pixels, 1, ICON_BYTES, file) != ICON_BYTES) ok = false;
@@ -1472,7 +1496,7 @@ static unsigned fetch_artwork(const Store *feed, const char *root, const char *s
     if (!file) return 0;
     char error[DOWNLOAD_MESSAGE];
     bool ok = fprintf(file, "%s\n", source) > 0 &&
-        catalog_download(url, UINT64_MAX, catalog_sink, file, error) && flush(file);
+        catalog_download(url, ARTWORK_DOWNLOAD_LIMIT, catalog_sink, file, error) && flush(file);
     if (fclose(file)) ok = false;
     unsigned slots = 0;
     if (ok && (file = fopen(stage, "rb")) != NULL) {
@@ -1513,7 +1537,7 @@ static bool fetch_catalog_file(Store *feed, const char *root, const char *url,
     FILE *file = open_new(stage);
     if (!file) return message(out, "Could not open a temporary catalog on SD.");
     bool ok = fprintf(file, "%s\n", url) > 0;
-    if (ok) ok = catalog_download(url, UINT64_MAX, catalog_sink, file, out);
+    if (ok) ok = catalog_download(url, CATALOG_DOWNLOAD_LIMIT, catalog_sink, file, out);
     else message(out, "Could not write the catalog on SD.");
     if (ok && !flush(file)) ok = message(out, "Could not save the catalog on SD.");
     if (fclose(file) && ok) ok = message(out, "Could not close the temporary catalog on SD.");
@@ -1561,10 +1585,11 @@ static bool prefer_variant(const Store *store, const Package *existing, const Pa
     bool normal_pair = (old_kind == PACKAGE_IZM && new_kind == PACKAGE_NRO) ||
         (old_kind == PACKAGE_NRO && new_kind == PACKAGE_IZM);
     if (normal_pair && !is_store_entry(candidate)) {
-        char nro[STORE_PATH], iza[STORE_PATH];
-        if (path(nro, "%s" INSTALL_DIR "/%s/launcher.nro", store->root, candidate->id) &&
-            path(iza, "%s" INSTALL_DIR "/%s/launcher.iza", store->root, candidate->id) &&
-            file_state(nro) == REGULAR && file_state(iza) == ABSENT)
+        const Package *nro = new_kind == PACKAGE_NRO ? candidate : existing;
+        char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH], iza[STORE_PATH];
+        module_paths(store,nro,directory,active,backup);
+        if (path(iza,"%s/launcher.iza",directory) && file_state(iza)==ABSENT &&
+            installed_path(directory,nro,active) && file_state(active)==REGULAR)
             return new_kind == PACKAGE_NRO;
     }
 #else
@@ -1669,7 +1694,10 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
         }
     }
     out[0] = '\0';
-    if (!download) return loaded || !failed || message(out, error);
+    if (!download) {
+        if (failed && !loaded) return message(out,error);
+        return true;
+    }
     if (moved) {
         deduplicate_sources(&updated);
         if (!store_settings_write(store->root, &updated, out)) return false;
@@ -1721,25 +1749,30 @@ static bool stage_file(const char *source, const char *stage, const PackageFile 
     bool ok = transfer(source, output, file->bytes, digest, progress, done, total) &&
               !strcmp(file->digest, digest) && flush(output);
     if (fclose(output) != 0) ok = false;
-    if (ok) ok = matches(stage, file, progress.cancel);
     if (!ok) unlink(stage);
     return ok;
 }
 
 typedef struct {
     FILE *output;
+    Hash hash;
     Progress progress;
-    uint64_t done, total;
-    bool write_failed;
+    uint64_t remaining, done, total;
+    bool write_failed, hash_failed;
 } DownloadStage;
 
 static bool stage_write(void *context, const void *bytes, size_t count) {
     DownloadStage *transfer = context;
-    if (cancelled(transfer->progress)) return false;
+    if (cancelled(transfer->progress) || count > transfer->remaining) return false;
     if (fwrite(bytes, 1, count, transfer->output) != count) {
         transfer->write_failed = true;
         return false;
     }
+    if (!hash_write(&transfer->hash, bytes, count)) {
+        transfer->hash_failed = true;
+        return false;
+    }
+    transfer->remaining -= count;
     transfer->done += count;
     if (transfer->progress.report)
         transfer->progress.report(transfer->progress.context, transfer->done, transfer->total);
@@ -1750,11 +1783,24 @@ static bool stage_url(const char *url, const PackageFile *file, const char *stag
                       uint64_t done, uint64_t total, char out[STORE_MESSAGE]) {
     FILE *output = open_new(stage);
     if (!output) return message(out, "Could not open a temporary file on SD.");
-    DownloadStage transfer = {.output = output, .progress = progress, .done = done, .total = total};
-    bool ok = github_download(url, file->bytes, stage_write, &transfer, progress.cancel, out);
-    if (transfer.write_failed || (ok && !flush(output))) ok = message(out, "Could not write the download to SD.");
+    DownloadStage transfer = {.output = output, .progress = progress, .done = done, .total = total,
+                              .remaining = file->bytes};
+    char digest[65];
+    bool ok = false;
+    if (!hash_open(&transfer.hash)) {
+        message(out, "Could not initialize SHA-256 verification.");
+    } else {
+        out[0] = 0;
+        ok = github_download(url, file->bytes, stage_write, &transfer, progress.cancel, out);
+        bool hash_ok = hash_hex(&transfer.hash, digest);
+        if (transfer.write_failed) ok = message(out, "Could not write the download to SD. Check free space.");
+        else if (transfer.hash_failed || !hash_ok) ok = message(out, "Could not verify the download.");
+        else if (ok && transfer.remaining) ok = message(out, "The download ended before the complete file arrived.");
+        else if (ok && strcmp(digest, file->digest)) ok = message(out, "The download failed its SHA-256 check.");
+        else if (!ok && !out[0]) message(out, "Could not download the release file.");
+    }
+    if (ok && !flush(output)) ok = message(out, "Could not save the download to SD.");
     if (fclose(output) && ok) ok = message(out, "Could not finish writing the download to SD.");
-    if (ok && !matches(stage, file, progress.cancel)) ok = message(out, "The download failed its SHA-256 check.");
     if (cancelled(progress)) ok = message(out, "Download cancelled.");
     if (!ok) unlink(stage);
     return ok;

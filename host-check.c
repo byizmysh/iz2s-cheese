@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
 #else
         store_set_running_iza("0.8.7");
 #endif
-        bool ok = store_check_update(&store, message);
+        bool ok = store_check_update(&store, NULL, message);
         puts(message);
         if (ok) printf("%s: %u files\n", store_extension(store.update.package.kind), store.update.package.count);
         store_clear(&store);

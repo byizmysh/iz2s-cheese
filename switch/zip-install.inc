@@ -9,6 +9,7 @@ typedef struct {
     FILE *plan;
     unsigned changes;
     Resources before, after;
+    const PackageFile *executable;
     Progress progress;
 } Bundle;
 
@@ -82,9 +83,9 @@ static bool change_path(char name[STORE_PATH], const char *live, unsigned index,
     return path(name,"%s/.izstore-z%u.%s",live,index,ext);
 }
 
-/* plan: staging only; apply: roll back; done: committed, finish removing backups.
- * Every temporary name is recorded before use. Recovery is itself safe to retry. */
-typedef enum { ZIP_PLAN, ZIP_APPLY, ZIP_DONE, ZIP_PUBLISH } ZipPhase;
+/* Stage all files before publishing. Retain the staged names until rollback
+ * itself is committed, so a reset during cleanup cannot restart the rollback. */
+typedef enum { ZIP_CLEAN_PLAN, ZIP_ROLLBACK, ZIP_CLEAN_DONE, ZIP_PUBLISH } ZipPhase;
 
 static bool run_plan(const char *live, const char *journal, ZipPhase phase, Progress progress) {
     FILE *f=fopen(journal,"rb");
@@ -93,25 +94,30 @@ static bool run_plan(const char *live, const char *journal, ZipPhase phase, Prog
     unsigned index=0;
     char line[768];
     while (ok && fgets(line,sizeof line,f)) {
-        if (!trim_line(line)) { ok=phase==ZIP_PLAN && feof(f); break; }
+        if (!trim_line(line)) { ok=phase==ZIP_CLEAN_PLAN && feof(f); break; }
         if (strlen(line)<4 || (line[0]!='0' && line[0]!='1') ||
             (line[1]!='+' && line[1]!='-') || line[2]!='\t') { ok=false; break; }
         bool existed=line[0]=='1', put=line[1]=='+';
-        char target[STORE_PATH], stage[STORE_PATH], backup[STORE_PATH];
-        ok=bundle_target(live,line+3,target,true) && change_path(stage,live,index,"tmp") &&
-           change_path(backup,live,index,"bak");
+        char stage[STORE_PATH], backup[STORE_PATH];
+        ok=change_path(stage,live,index,"tmp") && change_path(backup,live,index,"bak");
         ++index;
         if (!ok) break;
+        if (phase==ZIP_CLEAN_PLAN || phase==ZIP_CLEAN_DONE) {
+            /* The destination may be blocked or gone. Cleanup owns only the temporary files. */
+            ok=erase_regular(stage) && erase_regular(backup);
+            continue;
+        }
+        char target[STORE_PATH];
+        if (!bundle_target(live,line+3,target,false)) { ok=false; break; }
         if (phase==ZIP_PUBLISH) {
             if (cancelled(progress)) { ok=false; break; }
             ok=file_state(backup)==ABSENT && (existed ? rename(target,backup)==0 : file_state(target)==ABSENT);
             if (ok && put) ok=rename(stage,target)==0;
-        } else {
-            if (phase==ZIP_APPLY) {
-                if (file_state(backup)==REGULAR) ok=erase_regular(target) && rename(backup,target)==0;
-                else if (!existed && put && file_state(stage)==ABSENT) ok=erase_regular(target);
-            }
-            if (ok) ok=erase_regular(stage) && erase_regular(backup);
+        } else if (file_state(backup)==REGULAR) {
+            ok=erase_regular(target) && rename(backup,target)==0;
+        } else if (!existed && put && file_state(stage)==ABSENT) {
+            FileState state=file_state(target);
+            ok=state==ABSENT || (state==REGULAR && rename(target,stage)==0);
         }
     }
     ok=ok && !ferror(f);
@@ -122,18 +128,24 @@ static bool bundle_recover(const char *live) {
     struct stat st;
     if (lstat(live,&st)) return errno==ENOENT;
     if (!S_ISDIR(st.st_mode)) return false;
-    static const char phases[][24] = {".izstore-zip.plan",".izstore-zip.apply",".izstore-zip.done"};
-    char journal[STORE_PATH], name[STORE_PATH];
-    for (unsigned i=0;i<3;++i) {
-        if (!path(journal,"%s/%s",live,phases[i])) return false;
-        if (file_state(journal)==ABSENT) continue;
-        if (file_state(journal)!=REGULAR || !run_plan(live,journal,(ZipPhase)i,(Progress){0})) return false;
-        if (!path(name,"%s/.izstore-member.tmp",live) || !erase_regular(name) ||
-            !path(name,"%s/.izstore-zip.download",live) || !erase_regular(name) ||
-            !path(name,"%s/.izstore-zip.launcher",live) || !erase_regular(name) ||
-            !commit(live) || unlink(journal) || !commit(live)) return false;
+    char plan[STORE_PATH], apply[STORE_PATH], done[STORE_PATH], name[STORE_PATH];
+    if (!path(plan,"%s/.izstore-zip.plan",live) || !path(apply,"%s/.izstore-zip.apply",live) ||
+        !path(done,"%s/.izstore-zip.done",live)) return false;
+    FileState in_progress=file_state(apply);
+    if (in_progress!=ABSENT) {
+        if (in_progress!=REGULAR || file_state(plan)!=ABSENT ||
+            !run_plan(live,apply,ZIP_ROLLBACK,(Progress){0}) || !commit(live) ||
+            rename(apply,plan) || !commit(live)) return false;
     }
-    return true;
+    const char *journal=file_state(done)!=ABSENT ? done : plan;
+    FileState state=file_state(journal);
+    if (state==ABSENT) return true;
+    if (state!=REGULAR || !run_plan(live,journal,journal==done ? ZIP_CLEAN_DONE : ZIP_CLEAN_PLAN,(Progress){0}))
+        return false;
+    return path(name,"%s/.izstore-member.tmp",live) && erase_regular(name) &&
+           path(name,"%s/.izstore-zip.download",live) && erase_regular(name) &&
+           path(name,"%s/.izstore-zip.launcher",live) && erase_regular(name) &&
+           commit(live) && !unlink(journal) && commit(live);
 }
 
 static bool queue_change(Bundle *b, const char *relative, const char *scratch) {
@@ -159,15 +171,28 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
     if (entry->directory) return folder(dest) || message(out,"Conflicting directory in ZIP.");
     FILE *f=open_new(scratch);
     if (!f) return message(out,"Could not create a temporary ZIP file on SD.");
-    bool ok=zip_extract(reader,entry,f) && flush(f);
-    if (fclose(f) || !ok) return message(out,"ZIP extraction failed. Check the archive and free SD space.");
+    DownloadStage transfer = {.output=f,.remaining=entry->bytes};
+    bool hashing = hash_open(&transfer.hash);
+    bool ok = hashing && zip_extract(reader,entry,stage_write,&transfer);
+    if (hashing && !hash_hex(&transfer.hash,digest)) ok=false;
+    if (ok) ok=flush(f);
+    if (fclose(f)) ok=false;
+    if (!ok) {
+        if (cancelled(b->progress)) return message(out,"Installation cancelled.");
+        if (transfer.write_failed) return message(out,"Could not write the extracted file to SD. Check free space.");
+        if (!hashing || transfer.hash_failed) return message(out,"Could not verify the extracted file.");
+        snprintf(out,STORE_MESSAGE,"ZIP extraction failed at %.96s. Check the archive and SD card.",entry->name);
+        return false;
+    }
     if (entry->launcher) {
         /* Validate and queue the NRO last, after all resources are ready. */
+        const PackageFile *file=b->executable;
+        if (strcmp(digest,file->digest)) return message(out,"The extracted NRO failed its SHA-256 check.");
         char launcher[STORE_PATH];
         return path(launcher,"%s/.izstore-zip.launcher",b->live) && rename(scratch,launcher)==0;
     }
-    if (!resource_hash(scratch,entry->bytes,digest,b->progress)) return message(out,"Could not verify extracted file.");
     bool own=true, replace=true;
+    const char *owned_digest=digest;
     struct stat st;
     if (lstat(dest,&st)==0) {
         if (!S_ISREG(st.st_mode)) return message(out,"ZIP file conflicts with a directory or link.");
@@ -180,10 +205,12 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
             return false;
         }
         own=old!=NULL;
-        replace=old && !strcmp(current,old->digest) && strcmp(current,digest);
+        bool edited=old && strcmp(current,old->digest);
+        replace=old && !edited && strcmp(current,digest);
+        if (edited) owned_digest=old->digest;
     } else if (errno!=ENOENT) return false;
-    /* Keep local edits, and remember the distributed digest for the next update. */
-    if (!resource_add(&b->after,entry->name,digest)) return false;
+    /* The receipt owns the last installed digest, even after a local edit. */
+    if (!resource_add(&b->after,entry->name,owned_digest)) return message(out,"Could not track the ZIP resources in memory.");
     b->after.rows[b->after.count-1].keep=own;
     return replace ? queue_change(b,entry->name,scratch) : erase_regular(scratch);
 }
@@ -217,7 +244,7 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         (!bundle_target(live,launch,dest,false) ||
          ((!previous->count || strcasecmp(prior_launch,launch)) && file_state(dest)!=ABSENT)))
         return message(out,"The new NRO path is blocked or already belongs to another installation.");
-    Bundle b={.live=live,.launcher=launch,.old_launcher=prior_launch,.progress=progress};
+    Bundle b={.live=live,.launcher=launch,.old_launcher=prior_launch,.executable=&p->files[0],.progress=progress};
     if (!path(plan,"%s/.izstore-zip.plan",live) || !path(apply,"%s/.izstore-zip.apply",live) ||
         !path(done,"%s/.izstore-zip.done",live) || !path(manifest,"%s/.izstore-resources.tsv",live) ||
         !path(scratch,"%s/.izstore-member.tmp",live) || !path(archive,"%s/.izstore-zip.download",live) ||
@@ -235,7 +262,8 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         uint64_t total=file->bytes*(zipped?2:1);
         if (p->release_url[0]) ok=stage_url(p->release_url,file,target,progress,0,total,out);
         else ok=path(source,"%s" STORE_DIR "/payloads/%s/%s/%s",store->root,p->id,p->files[0].digest,file->name) &&
-                stage_file(source,target,file,progress,0,total);
+                (stage_file(source,target,file,progress,0,total) ||
+                 message(out,"The local package is missing, damaged, or SD is full."));
         if (ok && legacy_zip_update(p,previous) && zip_app_local(archive,p,progress)) {
             p->sd_layout=false;
             strcpy(launch,prior_launch);
@@ -250,7 +278,7 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
                 ok=message(out,"The new NRO path is blocked or already belongs to another installation.");
         }
         if (ok && zipped) ok=zip_visit(archive,p,b.launcher,progress,unpack_entry,&b,out);
-        if (ok && ((zipped && !matches(staged,&p->files[0],progress.cancel)) || !valid_image(staged,p))) ok=message(out,"Invalid extracted NRO or SHA-256.");
+        if (ok && !valid_image(staged,p)) ok=message(out,"The executable is incompatible with this catalog entry.");
     }
     if (b.after.count) qsort(b.after.rows,b.after.count,sizeof(Resource),resource_order);
     if (ok) ok=remove_obsolete(&b);

@@ -500,6 +500,8 @@ static void detail(Canvas *canvas, const App *app, const View *view) {
     }
     if (app->state == EXTERNAL)
         label(canvas,x,550,670,NORMAL,muted,"Installed manually. Update this copy manually.");
+    if (app->state == UNAVAILABLE)
+        wrap(canvas,x,550,670,2,SMALL,warning,"Cannot access this installation. Check the app folder on SD.");
 }
 
 enum {

@@ -4,7 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-bool __wrap_github_latest_release(DownloadSink sink, void *context, char out[DOWNLOAD_MESSAGE]) {
+bool __wrap_github_latest_release(DownloadSink sink, void *context, const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    if (cancel && atomic_load(cancel)) return false;
     const char *name = getenv("CHEESE_TEST_RELEASE_JSON");
     FILE *f = name ? fopen(name,"rb") : NULL;
     if (!f) { snprintf(out,DOWNLOAD_MESSAGE,"Test network unavailable."); return false; }
@@ -36,7 +37,7 @@ int main(int argc,char **argv) {
     store_set_running_iza("0.8.2");
 #endif
     if(!strcmp(argv[1],"update")) {
-        if(!store_check_update(&store,message)) {puts(message);store_clear(&store);return 1;}
+        if(!store_check_update(&store,NULL,message)) {puts(message);store_clear(&store);return 1;}
         const App *app=store_self_entry(&store);assert(app&&app==&store.update&&app->package.kind==kind);
         printf("%s\t%s\t%u\t%s\n",format,app->package.version,app->package.count,app->package.release_url);
         View view={.screen=SETTINGS,.settings_row=SETTINGS_CHEESE_UPDATE};

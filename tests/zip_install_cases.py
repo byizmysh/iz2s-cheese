@@ -66,7 +66,7 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     run('install', 'demo')
     assert active.read_bytes() == nro and (live / 'res/help.txt').read_bytes() == b'help'
     save.write_bytes(b'user save')
-    (live / 'prefs.cfg').write_text('custom')
+    (live / 'prefs.cfg').write_text('new default')
     wrap({'res/help.txt': b'new help', 'prefs.cfg': b'new default', 'new.dat': b'new'})
     fetch(zip_rows('2'))
     assert run('updates').strip() == 'demo'
@@ -78,7 +78,7 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert (live / 'res/help.txt').read_bytes() == b'help' and not (live / 'new.dat').exists()
     clean()
     run('install', 'demo')
-    assert (live / 'res/help.txt').read_bytes() == b'new help' and (live / 'prefs.cfg').read_text() == 'custom'
+    assert (live / 'res/help.txt').read_bytes() == b'new help' and (live / 'prefs.cfg').read_text() == 'new default'
     assert not (live / 'old.dat').exists() and (live / 'new.dat').read_bytes() == b'new'
     assert not run('updates')
     clean()
@@ -91,6 +91,16 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     run('list')
     run('list')
     assert (live / 'new.dat').read_bytes() == b'new' and not (live / 'partial.dat').exists()
+    clean()
+    # A reset during cleanup must leave any files that appeared at the
+    # destination alone. The parent of another queued file is blocked.
+    (live / '.izstore-zip.plan').write_text('0+\tforeign.dat\n0+\tblocked/file\n')
+    (live / 'foreign.dat').write_bytes(b'foreign')
+    (live / '.izstore-z0.tmp').write_bytes(b'rolled-back')
+    (live / 'blocked').write_bytes(b'cannot be a directory')
+    run('list')
+    assert (live / 'foreign.dat').read_bytes() == b'foreign'
+    assert (live / 'blocked').read_bytes() == b'cannot be a directory'
     clean()
     for name in ('../escape', '/absolute', 'LaUnChEr.NrO/file', '.izstore-backup', 'res', 'RES/help.txt'):
         wrap({'res/help.txt': b'changed', name: b'risky'})
@@ -130,14 +140,14 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert run('updates').strip() == 'demo'
     run('install','demo')
     assert active.read_bytes() == nro and not (live / 'new.dat').exists()
-    assert save.exists() and (live / 'prefs.cfg').read_text() == 'custom'
+    assert save.exists() and (live / 'prefs.cfg').read_text() == 'new default'
     wrap({'sub/data': b'asset'})
     fetch(zip_rows('5'))
     run('install','demo')
     assert (live / 'sub/data').read_bytes() == b'asset'
     run('remove','demo')
     assert not active.exists() and not (live / 'sub/data').exists() and save.exists()
-    assert (live / 'prefs.cfg').read_text() == 'custom'
+    assert (live / 'prefs.cfg').read_text() == 'new default'
     clean()
 
     # Cheese 0.10.0 can rename a direct NRO without changing the app identity.
@@ -202,6 +212,13 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     fetch(multi('10',b'new'))
     run('install','demo')
     assert resource.read_bytes()==b'new' and config.read_bytes()==b'edited'
+    # The IZA edition must still show the installed NRO when an IZA is listed.
+    alternative = (app('iza','99') + f'file\t{len(nro)}\t{sha(nro)}\tlauncher.iza\n'
+                   + f'github\t{base}demo.iza\n')
+    rows=multi('10',b'new')
+    for variants in (rows+alternative, alternative+rows):
+        fetch(variants)
+        assert run('list').strip().split('\t')[1:] == ['1','10','10']
     # Recover an interrupted SD-wide publish and then switch back to a legacy feed.
     (live/'.izstore-zip.apply').write_text('1+\t/player/assets/theme\n')
     resource.rename(live/'.izstore-z0.bak')
@@ -226,11 +243,11 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     clean()
 
     # A flat executable can own the matching data directory, but not other apps.
-    member='switch/player.nro'
-    flat=sd/member
+    member='Switch/player.nro'
+    flat=sd/'switch/player.nro'
     with ZipFile(archive,'w') as z:
         z.writestr(member,nro)
-        z.writestr('switch/player/data/file',b'player')
+        z.writestr('Switch/player/data/file',b'player')
         z.writestr('INSTALL.txt',b'notes')
     fetch(zip_rows('13'))
     run('install','demo')

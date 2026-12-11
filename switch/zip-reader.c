@@ -23,7 +23,10 @@ bool inflate_zlib(const void *source, size_t bytes, void *output, size_t output_
 
 struct ZipReader {
     mz_zip_archive archive;
-    FILE *source, *output;
+    FILE *source;
+    DownloadSink sink;
+    void *sink_context;
+    uint64_t source_offset;
     Progress progress;
     uint64_t completed, total, remaining;
 };
@@ -111,6 +114,7 @@ static bool sd_name(const Package *p, const char *name, char out[257]) {
 #endif
     out[0]='/';
     strcpy(out+1,name);
+    if (!strncasecmp(name,"switch/",7)) memcpy(out+1,"switch/",7);
     return true;
 }
 
@@ -177,22 +181,25 @@ static void *zip_resize(void *opaque, void *memory, size_t count, size_t unit) {
 static size_t read_zip(void *opaque, mz_uint64 offset, void *buffer, size_t bytes) {
     ZipReader *reader = opaque;
     if ((reader->progress.cancel && atomic_load(reader->progress.cancel)) ||
-        fseek(reader->source,(long)offset,SEEK_SET)) return 0;
-    return fread(buffer,1,bytes,reader->source);
+        (offset != reader->source_offset && fseek(reader->source,(long)offset,SEEK_SET))) return 0;
+    size_t read = fread(buffer,1,bytes,reader->source);
+    reader->source_offset = offset + read;
+    return read;
 }
 static size_t write_member(void *opaque, mz_uint64 offset, const void *buffer, size_t bytes) {
     ZipReader *reader = opaque;
     (void)offset;
     if ((reader->progress.cancel && atomic_load(reader->progress.cancel)) ||
-        bytes > reader->remaining || fwrite(buffer,1,bytes,reader->output) != bytes) return 0;
+        bytes > reader->remaining || !reader->sink(reader->sink_context,buffer,bytes)) return 0;
     reader->remaining -= bytes;
     reader->completed += bytes;
     if (reader->progress.report)
         reader->progress.report(reader->progress.context,reader->total+reader->completed,2*reader->total);
     return bytes;
 }
-bool zip_extract(ZipReader *reader, const ZipEntry *entry, FILE *destination) {
-    reader->output = destination;
+bool zip_extract(ZipReader *reader, const ZipEntry *entry, DownloadSink sink, void *context) {
+    reader->sink = sink;
+    reader->sink_context = context;
     reader->remaining = entry->bytes;
     return mz_zip_reader_extract_to_callback(&reader->archive,entry->index,write_member,reader,0) &&
            !reader->remaining;

@@ -150,7 +150,8 @@ static uint64_t milliseconds(void) {
     return (uint64_t)clock.tv_sec * 1000 + (uint64_t)clock.tv_nsec / 1000000;
 }
 
-static int connect_to(const char *host, const char *port, char out[DOWNLOAD_MESSAGE]) {
+static int connect_to(const char *host, const char *port, const atomic_bool *cancel,
+                      char out[DOWNLOAD_MESSAGE]) {
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM, .ai_protocol = IPPROTO_TCP};
     struct addrinfo *addresses = NULL;
     int lookup = getaddrinfo(host, port, &hints, &addresses);
@@ -169,7 +170,10 @@ static int connect_to(const char *host, const char *port, char out[DOWNLOAD_MESS
     }
     int fd = -1;
     unsigned attempts = 0;
-    for (const struct addrinfo *addr = addresses; addr && attempts++ < 4; addr = addr->ai_next) {
+    uint64_t deadline = milliseconds() + IO_MS;
+    for (const struct addrinfo *addr = addresses;
+         addr && attempts++ < 4 && milliseconds() < deadline && !(cancel && atomic_load(cancel));
+         addr = addr->ai_next) {
         fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
         if (fd < 0) continue;
         bool connected = false;
@@ -179,8 +183,18 @@ static int connect_to(const char *host, const char *port, char out[DOWNLOAD_MESS
                 struct pollfd waiter = {.fd = fd, .events = POLLOUT};
                 int error = 0;
                 socklen_t size = sizeof error;
-                connected = poll(&waiter, 1, IO_MS) > 0 &&
-                    !getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) && !error;
+                for (;;) {
+                    uint64_t now = milliseconds();
+                    if (now >= deadline || (cancel && atomic_load(cancel))) break;
+                    int wait = (int)(deadline - now);
+                    if (cancel && wait > 200) wait = 200;
+                    int ready = poll(&waiter, 1, wait);
+                    if (ready > 0) {
+                        connected = !getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) && !error;
+                        break;
+                    }
+                    if (ready < 0 && errno != EINTR) break;
+                }
             }
         }
         if (connected && fcntl(fd, F_SETFL, 0) == 0) break;
@@ -449,7 +463,7 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
             "User-Agent: IZ2S-Cheese\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
             mode == RELEASE_HEAD ? "HEAD" : "GET", path, host, port);
         if (length < 0 || (size_t)length >= sizeof request) { error_message(out, "The download URL is too long."); break; }
-        Tls tls = {.fd = connect_to(host, port, out), .encrypted = encrypted};
+        Tls tls = {.fd = connect_to(host, port, cancel, out), .encrypted = encrypted};
         if (tls.fd < 0) break;
         if (cancel && atomic_load(cancel)) { tls_close(&tls); break; }
         if (encrypted && !tls_handshake(&tls, host, out)) { tls_close(&tls); break; }
@@ -469,14 +483,34 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
         if (encrypted && (response.status == 301 || response.status == 302 || response.status == 303 ||
             response.status == 307 || response.status == 308)) {
             tls_close(&tls);
+            if (!response.location[0]) {
+                error_message(out, "The server sent a redirect without a destination.");
+                break;
+            }
             strcpy(location, response.location);
             error_message(out, "GitHub download has too many redirects.");
             continue;
         }
         if (response.status == 200 && !response.encoded) {
-            ok = mode == RELEASE_HEAD || body(reader, &response, size, !catalog, sink, context);
-            if (!ok) error_message(out, "Download was interrupted or its size is invalid.");
-        } else snprintf(out, DOWNLOAD_MESSAGE, "Server returned an unexpected response (HTTP %u).", response.status);
+            if (mode == RELEASE_HEAD) ok = true;
+            else if (response.counted && response.length > size)
+                error_message(out, catalog ? "The catalog response exceeds the download limit." :
+                                             "The release file is larger than the catalog records.");
+            else if (!catalog && response.counted && response.length != size)
+                error_message(out, "The release file size differs from the catalog. Refresh the catalog and retry.");
+            else {
+                ok = body(reader, &response, size, !catalog, sink, context);
+                if (!ok) error_message(out, milliseconds() >= reader->deadline ? "Download timed out." :
+                                        "Download ended early or could not be written. Check the connection and SD space.");
+            }
+        } else if (response.status == 404)
+            error_message(out, catalog ? "Catalog or release metadata not found (HTTP 404)." :
+                                         "Release file not found (HTTP 404). Refresh the catalog and retry.");
+        else if (response.status == 429 || (mode == UPDATE_GET && response.status == 403))
+            error_message(out, "GitHub limited the request. Try again later.");
+        else if (response.encoded)
+            error_message(out, "The server sent an unsupported content encoding.");
+        else snprintf(out, DOWNLOAD_MESSAGE, "Server returned an unexpected response (HTTP %u).", response.status);
         tls_close(&tls);
         break;
     }
@@ -501,6 +535,6 @@ bool catalog_download(const char *url, uint64_t limit, DownloadSink sink, void *
     return request_url(url, CATALOG_GET, limit, sink, context, NULL, out);
 }
 
-bool github_latest_release(DownloadSink sink, void *context, char out[DOWNLOAD_MESSAGE]) {
-    return request_url(update_api, UPDATE_GET, 64u * 1024u, sink, context, NULL, out);
+bool github_latest_release(DownloadSink sink, void *context, const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    return request_url(update_api, UPDATE_GET, 64u * 1024u, sink, context, cancel, out);
 }

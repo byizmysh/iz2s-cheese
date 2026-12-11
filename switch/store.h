@@ -100,7 +100,7 @@ void store_set_running_iza(const char *version);
 const App *store_self_entry(const Store *store);
 bool store_can_check_automatically(const Store *store);
 bool store_show_update(Store *store, const App *update);
-bool store_check_update(Store *store, char message[STORE_MESSAGE]);
+bool store_check_update(Store *store, const atomic_bool *cancel, char message[STORE_MESSAGE]);
 void store_refresh(const Store *store, App *app);
 void store_sync_icon(const Store *store, const App *app, const char *artwork);
 void store_sync_icon_pixels(const Store *store, const App *app, const void *rgba);

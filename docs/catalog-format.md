@@ -1,6 +1,6 @@
 # Catalog format
 
-Save the catalog as UTF-8, with one record per line, literal tabs between fields, and a final newline for older readers. Cheese 0.9.1 and later also accept UTF-8 BOM, blank rows, and a final record without a newline. Cheese 0.9.0 reads `IZSTORE1` through `IZSTORE4`. Use `IZSTORE4` for ZIP packages. Cheese 0.10.0 reads the same feed and recognizes SD layouts automatically. There is no fixed application-count limit.
+Save the catalog as UTF-8, with one record per line, literal tabs between fields, and a final newline for older readers. Cheese 0.9.1 and later also accept UTF-8 BOM, blank rows, and a final record without a newline. Cheese 0.9.0 reads `IZSTORE1` through `IZSTORE4`. Use `IZSTORE4` for ZIP packages. Cheese 0.10.0 reads the same feed and recognizes SD layouts automatically. There is no fixed application-count limit. Online catalog downloads are limited to 8 MiB per TSV and 512 MiB per artwork pack.
 
 With `IZSTORE3`, repeat the `app` group with the same ID once per build: one `iza` and one `nro`. Each build has its own version, `file` rows and `github` URL. Repeating the same ID and kind is invalid. Only one card is displayed. IZ2S prefers IZA for a new installation and keeps an existing NRO selectable for updates and removal. kaiHEN selects NRO and hides IZA-only apps. Artwork remains one image per ID. The old `IZSTORE2` format continues to require unique IDs.
 
