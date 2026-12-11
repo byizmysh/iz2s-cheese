@@ -7,14 +7,9 @@ A free homebrew hub for Nintendo Switch 2.
   <a href="screenshots/app-details.png"><img src="screenshots/app-details.png" width="49%" alt="IZtwiNS2 app details in IZ2S Cheese"></a>
 </p>
 
-## Choose your build
+## Install IZ2S Cheese
 
-| Console environment | Supported apps |
-| --- | --- |
-| [IZ2S](https://github.com/byizmysh/IZ2S-Platform) | **.iza** and **.nro** |
-| [kaiHEN](https://github.com/ouncebrew/kaihen) | **.nro** |
-
-## Install on IZ2S
+GitHub Releases provides the standalone NRO build for Switch 2 homebrew launchers, including [IZ2S Platform](https://github.com/byizmysh/IZ2S-Platform) and [kaiHEN](https://github.com/ouncebrew/kaihen).
 
 > [!IMPORTANT]
 > **Restrict the console's internet access before using online homebrew, while keeping local LAN access available for PC Link and FTP.** Configure and verify the restrictions before connecting the console to the internet.
@@ -33,18 +28,9 @@ A free homebrew hub for Nintendo Switch 2.
 >
 > **Alternative: [90DNS](https://gitlab.com/a/90dns).** It filters Nintendo domains, but **does not block all internet traffic** and is not a GitHub-only firewall. Follow its console setup and testing instructions, including disabling IPv6 on Switch 2.
 
-IZ2S Cheese runs from its own module. At startup, IZ2S Cheese checks that the launcher provides the functions it needs. Use an updated IZ2S Platform runtime and restart the IZ2S session after updating it.
+Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro` and open **IZ2S Cheese** from the console's homebrew menu. By default, Cheese installs apps at `/switch/<id>/<id>.nro`.
 
-- **From IZ2S Platform on PC.** Connect the console via PC Link, open **App library → Add app**, and select [`iz2s-cheese.iza`](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.iza). If the import is still queued, open **Add App** on the console.
-- **From microSD.** Copy the same file to `/iz2s/modules/iz2s-cheese/launcher.iza` and open the **IZ2S Cheese** tile.
-
-By default, IZ2S Cheese installs apps to `/iz2s/modules/<id>/launcher.iza` or `/iz2s/modules/<id>/launcher.nro`.
-
-### Install on kaiHEN
-
-Copy [`iz2s-cheese.nro`](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro`. Launch **IZ2S Cheese** from the homebrew menu. By default, IZ2S Cheese installs apps to `/switch/<id>/<id>.nro`. IZA apps require IZ2S Platform.
-
-Cheese 0.9.5 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, both editions recognize the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
+Cheese 0.9.5 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs
 
@@ -58,9 +44,9 @@ Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Op
 
 Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Refresh** to reload the list and keep the selected app in focus. Each URL has its own offline cache. Cheese opens it first and checks for updates in the background. When two sources list the same build type from the same repository, Cheese prefers the newer numbered version. Open the app and press **Y → Switch source** to choose another listed source for this session.
 
-Cheese shows one card per app ID. It prefers IZA on IZ2S and NRO on kaiHEN. If enabled catalogs offer the same build type, Cheese uses the first in the Catalogs list. The kaiHEN edition hides IZA-only apps.
+The NRO release shows one card for each app with a compatible NRO or ZIP build.
 
-For a local catalog, place `catalog.tsv` and `artwork.bin` in `/iz2s/modules/iz2s-cheese/catalog/` for IZA or `/switch/iz2s-cheese/catalog/` for NRO. Enable **SD card** under **Catalogs**. A local catalog already on the card is opened automatically on a clean start.
+For a local catalog, place `catalog.tsv` and `artwork.bin` in `/switch/iz2s-cheese/catalog/`. Enable **SD card** under **Catalogs**. A local catalog already on the card is opened automatically on a clean start.
 
 Open an app and choose **Install** to download and install it. **Updates** shows changes for apps installed through Cheese. For numbered releases, the update button shows both versions and Cheese blocks downgrades. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review the installed and catalog versions before choosing **Switch build**. **Installed** also shows apps managed by Cheese whose catalog has been disabled or removed. If a ZIP executable or resource is missing, open its card and choose **Repair**. Keep the original catalog enabled to download the package again. Apps installed manually can be updated through their original installer.
 
@@ -74,14 +60,14 @@ See the [catalog format](docs/catalog-format.md) for IZA, NRO and ZIP examples.
 
 With an online catalog enabled and Cheese installed at its standard path, Cheese checks GitHub in the background after loading the catalog. A dot beside **Updates** indicates available app or Cheese updates. Installation requires confirmation.
 
-Choose **Check for update** on the IZ2S Cheese app card or open **Settings → Check for Cheese updates**. Cheese checks the latest stable release directly on GitHub and downloads the matching executable for IZ2S or kaiHEN. It verifies GitHub's published SHA-256 digest and keeps a copy of the previous executable. Reopen Cheese after updating. This check uses `api.github.com`. Your saved catalog addresses and caches carry over.
+Choose **Check for update** on the IZ2S Cheese app card or open **Settings → Check for Cheese updates**. Cheese checks the latest stable release on GitHub and downloads its NRO. It verifies GitHub's published SHA-256 digest and keeps a copy of the previous executable. Reopen Cheese after updating. This check uses `api.github.com`. Your saved catalog addresses and caches carry over.
 
-If your current IZA installation uses a separate `.izdata` engine, install the new `iz2s-cheese.iza` once through App library or copy it to the standard microSD path. Subsequent updates use the built-in updater.
+If you are switching from the IZA edition, install the NRO manually once. Copy your local catalog files to the NRO catalog folder if you use the SD card source.
 
 ## Executables and dependencies
 
 - **Cheese NRO.** The `.nro` contains the program, fonts and icons.
-- **Cheese IZA.** The `.iza` contains the executable, launcher metadata, shaders, fonts and icons. App library, microSD installation and the updater all use the same file.
+- **Cheese IZA.** The `.iza` contains the executable, launcher metadata, shaders, fonts and icons. This edition can be built from source for IZ2S Platform.
 - **Other apps** may require game data, BIOS or firmware supplied by the user. Cheese prefers a standalone NRO. For ZIP-only releases, compatible catalogs can install the NRO and its resources together. Each download and each extracted file can be up to 512 MiB. [Catalog format](docs/catalog-format.md#list-a-zip-only-nro-release)
 
 Both editions contain their own application code. IZA uses SDK services for networking, TLS, the system keyboard and threads. Catalogs and artwork are published separately.
