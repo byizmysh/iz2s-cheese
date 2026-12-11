@@ -4,6 +4,13 @@
 #include "name-order.h"
 #include "zip-reader.h"
 #include <errno.h>
+#ifndef IZ_STORE_MODULE
+#include <dirent.h>
+#endif
+#include <sys/statvfs.h>
+#ifdef IZ_STORE_MODULE
+#include "iza/native-state.h"
+#endif
 #include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -68,6 +75,37 @@ static bool path(char out[STORE_PATH], const char *pattern, ...) {
 
 static bool message(char out[STORE_MESSAGE], const char *text) {
     snprintf(out, STORE_MESSAGE, "%s", text);
+    return false;
+}
+
+/* ZIP staging and its final destination use the same mounted SD filesystem.
+ * If an older launcher cannot report capacity, actual writes still detect it. */
+static bool check_space(const char *directory, uint64_t bytes, unsigned files, char out[STORE_MESSAGE]) {
+    struct statvfs info;
+    uint64_t block=0, free_bytes=0;
+    bool known=statvfs(directory,&info)==0;
+    if (known) {
+        block=info.f_frsize ? info.f_frsize : info.f_bsize;
+        known=block && (uint64_t)info.f_bavail<=UINT64_MAX/block;
+        if (known) free_bytes=(uint64_t)info.f_bavail*block;
+    }
+    uint64_t needed=bytes;
+    if (block && files && block<=UINT64_MAX/files && needed<=UINT64_MAX-block*files)
+        needed+=block*files;
+#ifdef IZ_STORE_MODULE
+    if (!known) {
+        int result=store_probe_space(needed);
+        if (result<0) return message(out,"Could not verify available SD space. Check the SD card.");
+        if (!result) {
+            snprintf(out,STORE_MESSAGE,"Not enough free SD space for this step (needs %.1f MiB).",
+                     (double)needed/(1024.0*1024.0));
+            return false;
+        }
+    }
+#endif
+    if (!known || needed<=free_bytes) return true;
+    snprintf(out,STORE_MESSAGE,"Not enough SD space. Need %.1f MiB, available %.1f MiB.",
+             (double)needed/(1024.0*1024.0),(double)free_bytes/(1024.0*1024.0));
     return false;
 }
 
@@ -225,7 +263,7 @@ static bool trim_line(char line[768]) {
 }
 
 static bool collect_catalogs(Store *store, StoreSettings *settings, bool download,
-                             CatalogRefreshMode mode, char out[STORE_MESSAGE]);
+                             CatalogRefreshMode mode, const atomic_bool *cancel, char out[STORE_MESSAGE]);
 
 static bool preferred_kind(PackageKind kind) {
 #ifdef IZ_STORE_STANDALONE
@@ -356,6 +394,7 @@ static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool r
 
 void store_clear(Store *store) {
     free(store->apps); store->apps = NULL; store->count = 0;
+    free(store->alternatives); store->alternatives = NULL; store->alternative_count = 0;
     store->catalog_count = 0;
     store->update_checked = false;
     store->local_catalog_available = false;
@@ -366,7 +405,13 @@ bool store_clone(Store *target, const Store *source) {
     App *copy = source->count ? malloc((size_t)source->count * sizeof *copy) : NULL;
     if (source->count && !copy) return false;
     if (source->count) memcpy(copy, source->apps, (size_t)source->count * sizeof *copy);
-    store_clear(target); *target = *source; target->apps = copy;
+    App *alternatives = source->alternative_count ?
+        malloc((size_t)source->alternative_count * sizeof *alternatives) : NULL;
+    if (source->alternative_count && !alternatives) { free(copy); return false; }
+    if (alternatives)
+        memcpy(alternatives, source->alternatives, (size_t)source->alternative_count * sizeof *alternatives);
+    store_clear(target); *target = *source;
+    target->apps = copy; target->alternatives = alternatives;
     return true;
 }
 
@@ -419,17 +464,19 @@ static bool local_catalog_available(const char *root) {
 }
 
 static bool load_catalog(Store *store, const char *root, StoreSettings *settings,
-                         bool download, CatalogRefreshMode mode, char out[STORE_MESSAGE]) {
+                         bool download, CatalogRefreshMode mode, const atomic_bool *cancel, char out[STORE_MESSAGE]) {
     store_clear(store);
     if (!path(store->root, "%s", root) || strlen(root) + 256 >= STORE_PATH)
         return message(out, "SD path is too long.");
-    return collect_catalogs(store, settings, download, mode, out);
+    return collect_catalogs(store, settings, download, mode, cancel, out);
 }
 
 bool store_load(Store *store, const char *root, char out[STORE_MESSAGE]) {
     StoreSettings settings;
     store_settings_read(root, &settings);
-    return load_catalog(store, root, &settings, false, CATALOG_CACHED, out);
+    bool ok=load_catalog(store,root,&settings,false,CATALOG_CACHED,NULL,out);
+    store_inventory(store,false,NULL);
+    return ok || store->count;
 }
 
 static bool cancelled(Progress progress) {
@@ -555,21 +602,34 @@ static bool valid_image(const char *file, const Package *app) {
         valid_companions(head, app);
 }
 
-static bool read_receipt(const char *directory, const Package *wanted, const char *file, App *receipt) {
-    struct stat st;
-    char digest[65], name[STORE_PATH];
-    if (stat(file, &st) || st.st_size <= 0 ||
-        !transfer(file, NULL, (uint64_t)st.st_size, digest, (Progress){0}, 0, 0) ||
-        !path(name, "%s/.izstore-%s.tsv", directory, digest) || file_state(name) != REGULAR) return false;
-    FILE *stream = fopen(name, "rb");
+static bool read_saved_receipt(const char *directory, const Package *wanted,
+                               const char *digest, App *receipt) {
+    char name[STORE_PATH];
+    if (!hexadecimal(digest) || !path(name,"%s/.izstore-%s.tsv",directory,digest) ||
+        file_state(name)!=REGULAR) return false;
+    FILE *stream=fopen(name,"rb");
     if (!stream) return false;
     unsigned count;
-    bool ok = parse(stream, receipt, 1, &count, true, false, NULL);
+    bool ok=parse(stream,receipt,1,&count,true,false,NULL);
     fclose(stream);
-    const Package *old = &receipt->package;
-    return ok && count == 1 && !strcmp(old->id, wanted->id) &&
-           !strcmp(store_extension(old->kind), store_extension(wanted->kind)) &&
-           !strcmp(old->files[0].digest, digest) && old->files[0].bytes == (uint64_t)st.st_size;
+    const Package *old=&receipt->package;
+    return ok && count==1 && !strcmp(old->id,wanted->id) &&
+           !strcmp(store_extension(old->kind),store_extension(wanted->kind)) &&
+           !strcmp(old->files[0].digest,digest);
+}
+
+static bool verify_receipt(const char *directory, const Package *wanted, const char *file,
+                           App *receipt, const atomic_bool *cancel) {
+    struct stat st;
+    char digest[65];
+    return !stat(file,&st) && st.st_size>0 &&
+           transfer(file,NULL,(uint64_t)st.st_size,digest,(Progress){.cancel=cancel},0,0) &&
+           read_saved_receipt(directory,wanted,digest,receipt) &&
+           receipt->package.files[0].bytes==(uint64_t)st.st_size;
+}
+
+static bool read_receipt(const char *directory, const Package *wanted, const char *file, App *receipt) {
+    return verify_receipt(directory,wanted,file,receipt,NULL);
 }
 
 static void module_paths(const Store *store, const Package *app, char dir[STORE_PATH],
@@ -639,12 +699,17 @@ static bool installed_path(const char *live, const Package *p, char active[STORE
     if (fclose(f) || !ok) return false;
     const char *ext=strrchr(name,'.');
     return ext && !strcasecmp(ext,".nro") && (*name!='/' || !strncasecmp(name,"/switch/",8)) &&
-           bundle_target(live,name,active,false) && file_state(active)==REGULAR;
+           bundle_target(live,name,active,false) && file_state(active)!=OTHER;
 }
 
 static void cleanup_old(const char *directory, const Package *previous, const Package *next);
 
 static bool bundle_recover(const char *directory);
+static bool zip_resources_missing(const char *directory, const Package *package);
+static bool saved_installation(const Store *store, const char *directory, const Package *wanted,
+                               const char *active, App *receipt);
+static bool inventory_record(const Store *store, const Package *package);
+static void inventory_forget(const Store *store, const Package *package);
 
 static bool recover(const char *directory, const char *active, const char *backup,
                     const Package *package) {
@@ -730,15 +795,7 @@ static bool numeric_version(const char *v) {
 }
 
 /* Numeric components are compared as digit strings so even long tags cannot overflow. */
-static InstallState compare_builds(const Package *previous, const Package *candidate) {
-    if ((previous->kind == PACKAGE_ZIP_NRO) == (candidate->kind == PACKAGE_ZIP_NRO) &&
-        !strcmp(previous->files[0].digest, candidate->files[0].digest) &&
-        !strcmp(previous->files[0].name,candidate->files[0].name) &&
-        !strcmp(previous->zip_member,candidate->zip_member) &&
-        (candidate->kind != PACKAGE_ZIP_NRO ||
-         (previous->kind == PACKAGE_ZIP_NRO && !strcmp(previous->zip_digest,candidate->zip_digest))))
-        return INSTALLED;
-    const char *installed = previous->version, *catalog = candidate->version;
+static InstallState compare_versions(const char *installed, const char *catalog) {
     if (*installed == 'v' || *installed == 'V') ++installed;
     if (*catalog == 'v' || *catalog == 'V') ++catalog;
     if (!numeric_version(installed) || !numeric_version(catalog)) return DIFFERENT_BUILD;
@@ -755,6 +812,17 @@ static InstallState compare_builds(const Package *previous, const Package *candi
         if (*catalog) ++catalog;
     }
     return DIFFERENT_BUILD;
+}
+
+static InstallState compare_builds(const Package *previous, const Package *candidate) {
+    if ((previous->kind == PACKAGE_ZIP_NRO) == (candidate->kind == PACKAGE_ZIP_NRO) &&
+        !strcmp(previous->files[0].digest, candidate->files[0].digest) &&
+        !strcmp(previous->files[0].name,candidate->files[0].name) &&
+        !strcmp(previous->zip_member,candidate->zip_member) &&
+        (candidate->kind != PACKAGE_ZIP_NRO ||
+         (previous->kind == PACKAGE_ZIP_NRO && !strcmp(previous->zip_digest,candidate->zip_digest))))
+        return INSTALLED;
+    return compare_versions(previous->version,candidate->version);
 }
 
 static bool self_update_available(const Store *store, const Package *package) {
@@ -778,7 +846,8 @@ static bool self_update_available(const Store *store, const Package *package) {
         !matches(installed, &package->files[0], NULL);
 }
 
-void store_refresh(const Store *store, App *app) {
+static void refresh_app(const Store *store, App *app, bool verify, App *record,
+                        const atomic_bool *cancel) {
     app->legacy_zip_path = false;
     app->installed_version[0] = '\0';
     if (is_store_entry(&app->package)) {
@@ -793,9 +862,21 @@ void store_refresh(const Store *store, App *app) {
 #endif
     char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH];
     module_paths(store, &app->package, directory, active, backup);
-    if (!bundle_recover(directory) || !installed_path(directory,&app->package,active) ||
-        !recover(directory, active, backup, &app->package)) { app->state = UNAVAILABLE; return; }
+    if ((verify && !bundle_recover(directory)) || !installed_path(directory,&app->package,active) ||
+        (verify && !recover(directory, active, backup, &app->package))) { app->state = UNAVAILABLE; return; }
     FileState state = file_state(active);
+    App receipt;
+    bool recorded = false;
+    if (state==REGULAR && verify) recorded=verify_receipt(directory,&app->package,active,&receipt,cancel);
+    if (state==ABSENT || (state==REGULAR && !verify))
+        recorded=saved_installation(store,directory,&app->package,active,&receipt);
+    if (recorded && record) *record=receipt;
+    if (state==ABSENT && recorded) {
+        strcpy(app->installed_version,receipt.package.version);
+        InstallState change=compare_builds(&receipt.package,&app->package);
+        app->state=change==NEWER_INSTALLED ? NEWER_INSTALLED : REPAIR_AVAILABLE;
+        return;
+    }
     if (state==ABSENT && named_nro(&app->package)) {
         char name[STORE_PATH];
         if (!nro_target(&app->package,name) || !bundle_target(directory,name,active,false)) {
@@ -825,17 +906,22 @@ void store_refresh(const Store *store, App *app) {
     }
     if (state != REGULAR || conflict(directory, &app->package)) { app->state = UNAVAILABLE; return; }
 #endif
-    App receipt;
-    if (!read_receipt(directory, &app->package, active, &receipt)) { app->state = EXTERNAL; return; }
+    if (!recorded) { app->state = EXTERNAL; return; }
     app->legacy_zip_path = legacy_zip_update(&app->package,&receipt.package);
     strcpy(app->installed_version, receipt.package.version);
     app->state = compare_builds(&receipt.package, &app->package);
     if (app->state != INSTALLED) return;
+    if (verify && receipt.package.kind==PACKAGE_ZIP_NRO &&
+        zip_resources_missing(directory,&receipt.package)) app->state=REPAIR_AVAILABLE;
     for (unsigned i = 1; i < receipt.package.count; ++i) {
         char resource[STORE_PATH];
         path(resource, "%s/%s", directory, receipt.package.files[i].name);
         if (file_state(resource) != REGULAR) app->state = REPAIR_AVAILABLE;
     }
+}
+
+void store_refresh(const Store *store, App *app) {
+    refresh_app(store,app,true,NULL,NULL);
 }
 
 /* Bounded JSON reader for GitHub's official release metadata. Never evaluates JSON. */
@@ -1480,7 +1566,7 @@ unsigned store_read_artwork(const Store *store, uint32_t pixels[][STORE_ICON_SIZ
     return count;
 }
 
-static unsigned fetch_artwork(const Store *feed, const char *root, const char *source) {
+static unsigned fetch_artwork(const Store *feed, const char *root, const char *source, const atomic_bool *cancel) {
     char url[RELEASE_URL_MAX], directory[STORE_PATH], stage[STORE_PATH], name[STORE_PATH];
     const char *end = strchr(source, '?');
     if (!end) end = source + strlen(source);
@@ -1496,7 +1582,7 @@ static unsigned fetch_artwork(const Store *feed, const char *root, const char *s
     if (!file) return 0;
     char error[DOWNLOAD_MESSAGE];
     bool ok = fprintf(file, "%s\n", source) > 0 &&
-        catalog_download(url, ARTWORK_DOWNLOAD_LIMIT, catalog_sink, file, error) && flush(file);
+        catalog_download(url, ARTWORK_DOWNLOAD_LIMIT, catalog_sink, file, cancel, error) && flush(file);
     if (fclose(file)) ok = false;
     unsigned slots = 0;
     if (ok && (file = fopen(stage, "rb")) != NULL) {
@@ -1528,7 +1614,7 @@ static bool read_catalog_response(FILE *file, Store *feed, const char *url,
 }
 
 static bool fetch_catalog_file(Store *feed, const char *root, const char *url,
-                               char redirect[RELEASE_URL_MAX], char out[STORE_MESSAGE]) {
+                               char redirect[RELEASE_URL_MAX], const atomic_bool *cancel, char out[STORE_MESSAGE]) {
     char directory[STORE_PATH], stage[STORE_PATH], name[STORE_PATH];
     if (!path(directory, "%s" STORE_DIR, root) || !catalog_cache_path(name, root, url, false) ||
         !path(stage, "%s.tmp", name)) return message(out, "The SD path is too long.");
@@ -1537,7 +1623,7 @@ static bool fetch_catalog_file(Store *feed, const char *root, const char *url,
     FILE *file = open_new(stage);
     if (!file) return message(out, "Could not open a temporary catalog on SD.");
     bool ok = fprintf(file, "%s\n", url) > 0;
-    if (ok) ok = catalog_download(url, CATALOG_DOWNLOAD_LIMIT, catalog_sink, file, out);
+    if (ok) ok = catalog_download(url, CATALOG_DOWNLOAD_LIMIT, catalog_sink, file, cancel, out);
     else message(out, "Could not write the catalog on SD.");
     if (ok && !flush(file)) ok = message(out, "Could not save the catalog on SD.");
     if (fclose(file) && ok) ok = message(out, "Could not close the temporary catalog on SD.");
@@ -1556,13 +1642,13 @@ static bool fetch_catalog_file(Store *feed, const char *root, const char *url,
 }
 
 static bool fetch_catalog(Store *feed, const char *root, const char *url,
-                          char resolved[RELEASE_URL_MAX], char out[STORE_MESSAGE]) {
+                          char resolved[RELEASE_URL_MAX], const atomic_bool *cancel, char out[STORE_MESSAGE]) {
     enum { MAX_REDIRECTS = 4 };
     char visited[MAX_REDIRECTS + 1][RELEASE_URL_MAX];
     strcpy(visited[0], url);
     for (unsigned i = 0; i <= MAX_REDIRECTS; ++i) {
         char next[RELEASE_URL_MAX] = {0};
-        if (!fetch_catalog_file(feed, root, visited[i], next, out)) return false;
+        if (!fetch_catalog_file(feed, root, visited[i], next, cancel, out)) return false;
         if (!next[0]) {
             strcpy(resolved, visited[i]);
             return true;
@@ -1576,7 +1662,13 @@ static bool fetch_catalog(Store *feed, const char *root, const char *url,
 }
 
 static bool prefer_variant(const Store *store, const Package *existing, const Package *candidate) {
-    if (existing->kind == candidate->kind) return false;
+    if (existing->kind==candidate->kind) {
+        char old_repo[RELEASE_URL_MAX], new_repo[RELEASE_URL_MAX];
+        store_repository(existing,old_repo);
+        store_repository(candidate,new_repo);
+        return old_repo[0] && !strcasecmp(old_repo,new_repo) &&
+               compare_versions(existing->version,candidate->version)==UPDATE_AVAILABLE;
+    }
     if (existing->kind == PACKAGE_ZIP_NRO && candidate->kind == PACKAGE_NRO) return true;
     if (existing->kind == PACKAGE_NRO && candidate->kind == PACKAGE_ZIP_NRO) return false;
     PackageKind old_kind = existing->kind == PACKAGE_ZIP_NRO ? PACKAGE_NRO : existing->kind;
@@ -1596,6 +1688,101 @@ static bool prefer_variant(const Store *store, const Package *existing, const Pa
     (void)store;
 #endif
     return !preferred_kind(old_kind) && preferred_kind(new_kind);
+}
+
+static bool add_alternative(Store *store, const App *candidate, unsigned origin) {
+    size_t count=(size_t)store->alternative_count+1;
+    if (count>UINT_MAX || count>SIZE_MAX/sizeof *store->alternatives) return false;
+    App *next=realloc(store->alternatives,count*sizeof *next);
+    if (!next) return false;
+    store->alternatives=next;
+    App *app=&next[store->alternative_count++];
+    *app=*candidate;
+    app->catalog=origin;
+    return true;
+}
+
+static bool source_alternative(const Store *store, unsigned slot, unsigned other) {
+    const App *app=&store->apps[slot], *candidate=&store->alternatives[other];
+    return app->package.kind==candidate->package.kind &&
+           app->catalog!=candidate->catalog && !strcmp(app->package.id,candidate->package.id);
+}
+
+unsigned store_source_count(const Store *store, unsigned slot) {
+    if (slot>=store->count || is_store_entry(&store->apps[slot].package)) return 0;
+    unsigned count=1;
+    for (unsigned i=0;i<store->alternative_count;++i)
+        if (source_alternative(store,slot,i)) ++count;
+    return count;
+}
+
+void store_source_label(const Store *store, unsigned slot, char *out, size_t capacity) {
+    if (!capacity) return;
+    out[0]=0;
+    if (slot>=store->count) return;
+    unsigned origin=store->apps[slot].catalog;
+    if (store->apps[slot].receipt_only) snprintf(out,capacity,"Local installation");
+    else if (origin>=store->catalog_count) snprintf(out,capacity,"SD card catalog");
+    else {
+        const char *url=store->catalog_urls[origin];
+        static const char raw[]="https://raw.githubusercontent.com/";
+        const char *name=strstr(url,"://");
+        if (!strncmp(url,raw,sizeof raw-1)) name=url+sizeof raw-1;
+        else name=name ? name+3 : url;
+        snprintf(out,capacity,"%s",name);
+    }
+}
+
+static void choose_source(Store *store, unsigned slot, unsigned other) {
+    App *app=&store->apps[slot];
+    App previous=*app;
+    *app=store->alternatives[other];
+    app->icon=(int)slot;
+    app->pinned_source=true;
+    previous.pinned_source=false;
+    store->alternatives[other]=previous;
+}
+
+static bool same_catalog_source(const Store *a, unsigned left, const Store *b, unsigned right) {
+    if (left==LOCAL_CATALOG || right==LOCAL_CATALOG) return left==right;
+    return left<a->catalog_count && right<b->catalog_count &&
+           !strcmp(a->catalog_urls[left],b->catalog_urls[right]);
+}
+
+void store_restore_sources(Store *store, const Store *previous) {
+    for (unsigned i=0;i<previous->count;++i) {
+        const App *old=&previous->apps[i];
+        if (!old->pinned_source) continue;
+        for (unsigned slot=0;slot<store->count;++slot) {
+            App *app=&store->apps[slot];
+            if (old->package.kind!=app->package.kind || strcmp(old->package.id,app->package.id)) continue;
+            if (same_catalog_source(store,app->catalog,previous,old->catalog)) app->pinned_source=true;
+            else for (unsigned other=0;other<store->alternative_count;++other) {
+                if (source_alternative(store,slot,other) &&
+                    same_catalog_source(store,store->alternatives[other].catalog,previous,old->catalog)) {
+                    choose_source(store,slot,other);
+                    break;
+                }
+            }
+            break;
+        }
+    }
+}
+
+bool store_cycle_source(Store *store, unsigned slot) {
+    if (store_source_count(store,slot)<2) return false;
+    App *app=&store->apps[slot];
+    unsigned next=UINT_MAX, first=UINT_MAX;
+    for (unsigned i=0;i<store->alternative_count;++i) {
+        if (!source_alternative(store,slot,i)) continue;
+        unsigned origin=store->alternatives[i].catalog;
+        if (first==UINT_MAX || origin<store->alternatives[first].catalog) first=i;
+        if (origin>app->catalog && (next==UINT_MAX || origin<store->alternatives[next].catalog)) next=i;
+    }
+    if (next==UINT_MAX) next=first;
+    choose_source(store,slot,next);
+    refresh_app(store,app,true,NULL,NULL);
+    return true;
 }
 
 static bool merge_catalog(Store *store, Store *feed, const char *url) {
@@ -1621,7 +1808,12 @@ static bool merge_catalog(Store *store, Store *feed, const char *url) {
         unsigned slot = 0;
         while (slot < store->count && strcmp(apps[slot].package.id, candidate->package.id)) ++slot;
         if (slot == store->count) ++store->count;
-        else if (!prefer_variant(store, &apps[slot].package, &candidate->package)) continue;
+        else if (!prefer_variant(store, &apps[slot].package, &candidate->package)) {
+            if (apps[slot].catalog!=origin && !is_store_entry(&candidate->package) &&
+                !add_alternative(store,candidate,origin)) return false;
+            continue;
+        } else if (apps[slot].catalog!=origin && !is_store_entry(&candidate->package) &&
+                   !add_alternative(store,&apps[slot],apps[slot].catalog)) return false;
         apps[slot] = *candidate;
         apps[slot].catalog = origin;
         apps[slot].icon = (int)slot;
@@ -1630,8 +1822,9 @@ static bool merge_catalog(Store *store, Store *feed, const char *url) {
 }
 
 static bool collect_catalogs(Store *store, StoreSettings *settings, bool download,
-                             CatalogRefreshMode mode, char out[STORE_MESSAGE]) {
+                             CatalogRefreshMode mode, const atomic_bool *cancel, char out[STORE_MESSAGE]) {
     free(store->apps); store->apps = NULL;
+    free(store->alternatives); store->alternatives=NULL; store->alternative_count=0;
     store->count = store->catalog_count = 0;
     store->local_catalog_available = local_catalog_available(store->root);
     unsigned online = store_enabled_online_catalogs(settings), enabled = online;
@@ -1640,6 +1833,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
     StoreSettings updated = *settings;
     char error[STORE_MESSAGE] = {0};
     for (unsigned i = 0; i < settings->count; ++i) {
+        if (cancel && atomic_load(cancel)) return message(out,"Catalog refresh cancelled.");
         const CatalogSource *source = &settings->sources[i];
         if (!source->enabled) continue;
         bool upgrade = source->community && former_community_url(source->url);
@@ -1650,14 +1844,14 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
         if (download && !available) {
             char failure[STORE_MESSAGE] = {0};
             char *resolved = updated.sources[i].url;
-            available = fetch_catalog(&feed, store->root, url, resolved, failure);
+            available = fetch_catalog(&feed, store->root, url, resolved, cancel, failure);
             if (available) {
                 ++fetched;
                 moved |= strcmp(source->url, resolved) != 0;
                 url = resolved;
                 if (mode != CATALOG_REFRESH)
                     images = cached_artwork(&feed, store->root, url, UINT_MAX, UINT_MAX, NULL);
-                if (!images) images = fetch_artwork(&feed, store->root, url);
+                if (!images) images = fetch_artwork(&feed, store->root, url, cancel);
             } else {
                 ++failed;
                 if (!error[0]) snprintf(error,sizeof error,"Catalog %u. %.135s",i+1,failure);
@@ -1665,7 +1859,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
             }
         } else if (download) {
             images = cached_artwork(&feed, store->root, url, UINT_MAX, UINT_MAX, NULL);
-            if (!images) images = fetch_artwork(&feed, store->root, url);
+            if (!images) images = fetch_artwork(&feed, store->root, url, cancel);
         }
         if (upgrade && !available) {
             url = source->url;
@@ -1693,6 +1887,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
             if (!error[0]) snprintf(error, sizeof error, "SD catalog. %.143s", failure[0] ? failure : "Read failed.");
         }
     }
+    if (cancel && atomic_load(cancel)) return message(out,"Catalog refresh cancelled.");
     out[0] = '\0';
     if (!download) {
         if (failed && !loaded) return message(out,error);
@@ -1733,12 +1928,12 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
 bool store_fetch_list(Store *store, StoreSettings *settings, char out[STORE_MESSAGE]) {
     if (!settings->sd_enabled && !store_enabled_online_catalogs(settings))
         return message(out, "Open Catalogs to enable a source.");
-    return collect_catalogs(store, settings, true, CATALOG_REFRESH, out);
+    return collect_catalogs(store, settings, true, CATALOG_REFRESH, NULL, out);
 }
 
 bool store_refresh_catalog(Store *store, const char *root, StoreSettings *settings,
-                           CatalogRefreshMode mode, char out[STORE_MESSAGE]) {
-    return load_catalog(store, root, settings, true, mode, out);
+                           CatalogRefreshMode mode, const atomic_bool *cancel, char out[STORE_MESSAGE]) {
+    return load_catalog(store, root, settings, true, mode, cancel, out);
 }
 
 static bool stage_file(const char *source, const char *stage, const PackageFile *file,
@@ -1958,6 +2153,7 @@ static bool update_store_nro(const Store *store, const Package *package, Progres
 #endif
 
 #include "zip-install.inc"
+#include "inventory.inc"
 
 #ifndef IZ_STORE_STANDALONE
 static void sync_installed_nro_icon(const Store *store, const Package *package, const char *active) {
@@ -1972,6 +2168,7 @@ static void sync_installed_nro_icon(const Store *store, const Package *package, 
 #endif
 
 bool store_install(const Store *store, const App *app, Progress progress, char out[STORE_MESSAGE]) {
+    if (app->receipt_only) return message(out,"Enable the original catalog to repair this application.");
     Package package = app->package;
     if (is_store_entry(&package)) {
 #ifdef IZ_STORE_STANDALONE
@@ -2008,14 +2205,18 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
         return message(out, "The application folder has conflicting files.");
     bool exists = file_state(active) != ABSENT;
     App old = {0};
-    if (exists && !read_receipt(directory, &package, active, &old) && !self)
+    if (!self && exists && !read_receipt(directory,&package,active,&old))
         return message(out, "This copy is managed outside this store.");
-    InstallState change = exists && !self ? compare_builds(&old.package, &package) : NOT_INSTALLED;
+    if (!self && !exists && !saved_installation(store,directory,&package,active,&old))
+        memset(&old,0,sizeof old);
+    InstallState change = old.package.count && !self ? compare_builds(&old.package,&package) : NOT_INSTALLED;
     if (change == NEWER_INSTALLED) return message(out, "A newer version is already installed.");
 
     if (package.kind == PACKAGE_ZIP_NRO || old.package.kind == PACKAGE_ZIP_NRO ||
         named_nro(&package) || named_nro(&old.package)) {
         if (!bundle_apply(store,&package,&old.package,directory,active,progress,false,out)) return false;
+        if (!inventory_record(store,&package))
+            return message(out,"Installed, but the local Installed list could not be saved.");
 #ifndef IZ_STORE_STANDALONE
         module_paths(store,&package,directory,active,backup);
         if (installed_path(directory,&package,active)) sync_installed_nro_icon(store,&package,active);
@@ -2100,7 +2301,8 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
         return message(out, "Could not activate the package.");
     }
     if (!commit(directory)) return message(out, "The SD card did not confirm the installation.");
-    if (exists && unlink(backup) == 0) cleanup_old(directory, &old.package, &package);
+    if (old.package.count && (!exists || unlink(backup)==0)) cleanup_old(directory,&old.package,&package);
+    if (!inventory_record(store,&package)) return message(out,"Installed, but the local Installed list could not be saved.");
     if (!commit(directory)) return message(out, "The SD card did not confirm cleanup.");
 #ifndef IZ_STORE_STANDALONE
     sync_installed_nro_icon(store,&package,active);
@@ -2122,12 +2324,14 @@ bool store_remove(const Store *store, const App *app, char out[STORE_MESSAGE]) {
     App receipt;
     if (!bundle_recover(directory) || !installed_path(directory,&app->package,active) ||
         !recover(directory, active, backup, &app->package) ||
-        !read_receipt(directory, &app->package, active, &receipt))
+        !(file_state(active)==ABSENT ? saved_installation(store,directory,&app->package,active,&receipt) :
+                                       read_receipt(directory,&app->package,active,&receipt)))
         return message(out, "This copy is managed outside this store.");
     bool bundled = receipt.package.kind == PACKAGE_ZIP_NRO || named_nro(&receipt.package);
     if (bundled) {
         if (!bundle_apply(store,&receipt.package,&receipt.package,directory,active,(Progress){0},true,out)) return false;
-    } else if (unlink(active) || !commit(directory)) return message(out, "Could not remove the application.");
+    } else if ((file_state(active)!=ABSENT && unlink(active)) || !commit(directory))
+        return message(out, "Could not remove the application.");
 #ifndef IZ_STORE_STANDALONE
     if (app->package.kind != PACKAGE_IZM) {
         static const char icons[][24] = {".izcheese-icon.rgba", ".izcheese-icon.rgba.bak"};
@@ -2139,6 +2343,7 @@ bool store_remove(const Store *store, const App *app, char out[STORE_MESSAGE]) {
     }
 #endif
     if (!bundled) cleanup_old(directory, &receipt.package, NULL);
+    inventory_forget(store,&receipt.package);
     if (!commit(directory)) return message(out, "The SD card did not confirm cleanup.");
     snprintf(out, STORE_MESSAGE, "Removed. Saved data is still on SD.");
     return true;

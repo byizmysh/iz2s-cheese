@@ -65,9 +65,30 @@ with TemporaryDirectory(prefix='iz-store-check-') as directory:
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
+#include <dirent.h>
+#include <errno.h>
+
+DIR *__real_opendir(const char *path);
+DIR *__wrap_opendir(const char *path) {
+    if (!getenv("IZ_STORE_TEST_NO_DIR_SCAN")) return __real_opendir(path);
+    errno = ENOSYS;
+    return NULL;
+}
+
+int __real_statvfs(const char *path, struct statvfs *result);
+int __wrap_statvfs(const char *path, struct statvfs *result) {
+    const char *available = getenv("IZ_STORE_TEST_FS_BYTES");
+    if (!available) return __real_statvfs(path, result);
+    memset(result, 0, sizeof *result);
+    result->f_frsize = result->f_bsize = 1;
+    result->f_bavail = strtoull(available, NULL, 10);
+    return 0;
+}
 
 bool __wrap_catalog_download(const char *url, uint64_t limit, DownloadSink sink,
-                             void *context, char out[DOWNLOAD_MESSAGE]) {
+                             void *context, const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    if (cancel && atomic_load(cancel)) return false;
     FILE *requests = fopen(getenv("IZ_STORE_TEST_REQUESTS"), "a");
     if (!requests) return false;
     fprintf(requests, "%s\n", url);
@@ -179,7 +200,7 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
             *(['-DIZ_STORE_STANDALONE'] if standalone else []),
             '-I' + str(module / 'switch'), module / 'host-check.c', mock,
             *(module / 'switch' / name for name in ('store.c', 'ui.c', 'download.c', 'zip-reader.c', 'installed-artwork.c')),
-            '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-lssl', '-lcrypto', '-o', binary,
+            '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-Wl,--wrap=statvfs', '-Wl,--wrap=opendir', '-lssl', '-lcrypto', '-o', binary,
         ], check=True)
 
         def run(*args, code=0):
@@ -300,6 +321,12 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         merged = [line.split('\t') for line in run('list').splitlines()]
         assert [(line[0], line[-1]) for line in merged] == [(first_id, '99.0'), ('refresh-added', '99.0'), ('second-only', '98.0')]
         assert run('artwork').strip() == '3'
+        assert run('switch-source', first_id).strip() == '98.0'
+        settings_file.write_text(f'IZCATALOGS1\nonline\n1\t{second_url}\n1\t{url}\n')
+        selected = next(line for line in run('list').splitlines() if line.startswith(first_id + '\t'))
+        assert selected.endswith('\t99.0')
+        assert run('switch-source', first_id).strip() == '98.0'
+        settings_file.write_text(f'IZCATALOGS1\nonline\n1\t{url}\n1\t{second_url}\n')
         second_source.unlink()
         assert 'Available caches were kept' in run('refresh', code=1)
         assert 'second-only' in run('list')

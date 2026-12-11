@@ -249,7 +249,7 @@ static const char *state_name(const App *app) {
         case EXTERNAL: return "Installed manually";
         case NEWER_INSTALLED: return "Newer version installed";
         case DIFFERENT_BUILD: return "Different build";
-        case REPAIR_AVAILABLE: return "Repair available";
+        case REPAIR_AVAILABLE: return app->receipt_only ? "Files missing" : "Repair available";
         case UNAVAILABLE: return "Folder conflict";
         case SELF_ENTRY: return "IZ2S Cheese release";
         default: return "Ready to install";
@@ -258,6 +258,7 @@ static const char *state_name(const App *app) {
 
 static const char *primary(const App *app) {
     if (!strcmp(app->package.id, "iz2s-cheese")) return "Check for update";
+    if (app->receipt_only) return NULL;
     if (app->state == NOT_INSTALLED) return "Install";
     if (app->state == UPDATE_AVAILABLE) return "Update";
     if (app->state == DIFFERENT_BUILD) return "Switch build";
@@ -349,7 +350,7 @@ static const char *tile_status(const App *app) {
         case UPDATE_AVAILABLE: return "Update";
         case EXTERNAL: return "Manual install";
         case NEWER_INSTALLED: return "Newer installed";
-        case REPAIR_AVAILABLE: return "Repair";
+        case REPAIR_AVAILABLE: return app->receipt_only ? "Files missing" : "Repair";
         case UNAVAILABLE: return "Unavailable";
         case DIFFERENT_BUILD:
         case INSTALLED: return state_name(app);
@@ -445,7 +446,7 @@ static void update_button(Canvas *canvas, int x, int y, int width, const App *ap
     }
 }
 
-static void detail(Canvas *canvas, const App *app, const View *view) {
+static void detail(Canvas *canvas, const Store *store, const App *app, const View *view) {
     label(canvas,CARD_X,48,790,LARGE,ink,app->package.title);
     rectangle(canvas,CARD_X,105,952,1,edge);
     rectangle(canvas,CARD_X,132,222,386,panel);
@@ -486,8 +487,15 @@ static void detail(Canvas *canvas, const App *app, const View *view) {
         app->package.kind == PACKAGE_ZIP_NRO ? "ZIP package" : app->package.release_url[0] ? "GitHub release" : "Package on SD");
     label(canvas,x,489,370,SMALL,muted,size);
     char destination[STORE_PATH];
-    if (!app->legacy_zip_path && store_custom_destination(&app->package,destination))
+    unsigned slot=(unsigned)(app-store->apps);
+    if (store_source_count(store,slot)>1) {
+        char source[RELEASE_URL_MAX];
+        store_source_label(store,slot,source,sizeof source);
+        label(canvas,x,516,670,SMALL,dim,source);
+    } else if (!app->legacy_zip_path && store_custom_destination(&app->package,destination))
         label(canvas,x,515,370,SMALL,dim,destination);
+    if (app->receipt_only)
+        label(canvas,x,516,670,SMALL,dim,"Saved installation. Catalog entry unavailable.");
     const char *action = primary(app);
     int button_width = detail_action_width(app);
     if (action && !view->busy) {
@@ -793,9 +801,9 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         (view->busy && !view->minimized) ||
         (app && (view->screen == CONFIRM_REMOVE || view->screen == CONFIRM_COMPATIBILITY));
     if (view->screen == CATALOG_SETTINGS || view->screen == CONFIRM_REMOVE_CATALOG) catalog_settings(&canvas,store,view);
-    else if (view->screen == SETTINGS_RESULT && view->update_from_details && app) detail(&canvas,app,view);
+    else if (view->screen == SETTINGS_RESULT && view->update_from_details && app) detail(&canvas,store,app,view);
     else if (settings_screen(view->screen) || view->screen == ABOUT) settings(&canvas,store,view);
-    else if (app && view->screen != CATALOG) detail(&canvas,app,view);
+    else if (app && view->screen != CATALOG) detail(&canvas,store,app,view);
     else {
         int left = catalog_x(rail), width = card_width(left);
         label(&canvas,left,view->search[0]?24:42,SEARCH_X-left-20,LARGE,ink,filters[view->filter]);
@@ -914,12 +922,15 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             char url[RELEASE_URL_MAX];
             store_repository(&app->package,url);
             if (url[0]) footer_key(&canvas,824,"R","Repository",false);
+            if (store_source_count(store,(unsigned)(app-store->apps))>1)
+                footer_key(&canvas,578,"Y","Switch source",false);
         }
         footer_key(&canvas,1071,"B","Back",false);
     }
 }
 
 static bool selected_filter(unsigned filter, const App *app) {
+    if (app->receipt_only && filter!=FILTER_INSTALLED) return false;
     switch (filter) {
         case FILTER_INSTALLED: return installed_state(app->state);
         case FILTER_UPDATES: return has_update_action(app->state);
@@ -1120,6 +1131,8 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
     if (view->screen == DETAILS) {
         const App *app = &store->apps[view->visible[view->cursor]];
         if (buttons & BTN_B) view->screen = CATALOG;
+        else if ((buttons & BTN_Y) && !view->busy &&
+                 store_source_count(store,view->visible[view->cursor])>1) return CYCLE_SOURCE;
         else if (buttons & BTN_R) {
             char url[RELEASE_URL_MAX];
             store_repository(&app->package,url);
@@ -1233,6 +1246,8 @@ Command view_touch(View *view, const Store *store, int x, int y) {
     if (view->screen == DETAILS) {
         const App *app = &store->apps[view->visible[view->cursor]];
         if (hit(x,y,530,333,670,66)) return view_input(view,store,BTN_R);
+        if (hit(x,y,575,654,223,66) || hit(x,y,530,513,670,32))
+            return view_input(view,store,BTN_Y);
         bool action = primary(app) != NULL;
         int width = detail_action_width(app);
         if (action && hit(x,y,530,550,width,46)) return view_input(view,store,BTN_A);

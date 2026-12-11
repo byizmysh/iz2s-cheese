@@ -51,7 +51,7 @@ typedef struct {
 typedef struct {
     Package package;
     InstallState state;
-    bool legacy_zip_path;
+    bool legacy_zip_path, receipt_only, pinned_source;
     char installed_version[24];
     int icon;
     unsigned catalog;
@@ -61,6 +61,8 @@ typedef struct {
     char root[STORE_PATH];
     unsigned count;
     App *apps;
+    App *alternatives;
+    unsigned alternative_count;
     unsigned catalog_count;
     char catalog_urls[STORE_MAX_CATALOGS][RELEASE_URL_MAX];
     App update;
@@ -80,9 +82,15 @@ typedef struct { StoreProgress report; void *context; const atomic_bool *cancel;
 
 void store_clear(Store *store);
 bool store_clone(Store *target, const Store *source);
+void store_inventory(Store *store, bool verify, const atomic_bool *cancel);
+void store_remember_legacy(const Store *store, const atomic_bool *cancel);
+unsigned store_source_count(const Store *store, unsigned slot);
+void store_source_label(const Store *store, unsigned slot, char *out, size_t capacity);
+bool store_cycle_source(Store *store, unsigned slot);
+void store_restore_sources(Store *store, const Store *previous);
 bool store_load(Store *store, const char *root, char message[STORE_MESSAGE]);
 bool store_refresh_catalog(Store *store, const char *root, StoreSettings *settings,
-                           CatalogRefreshMode mode, char message[STORE_MESSAGE]);
+                           CatalogRefreshMode mode, const atomic_bool *cancel, char message[STORE_MESSAGE]);
 void store_settings_read(const char *root, StoreSettings *settings);
 bool store_catalog_address(const char *input, char output[RELEASE_URL_MAX]);
 unsigned store_enabled_online_catalogs(const StoreSettings *settings);

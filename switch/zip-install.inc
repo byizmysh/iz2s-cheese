@@ -65,6 +65,19 @@ static bool resource_manifest(const char *name, const char *launcher, Resources 
     return fclose(f)==0 && ok;
 }
 
+static bool zip_resources_missing(const char *directory, const Package *package) {
+    char launcher[STORE_PATH], manifest[STORE_PATH];
+    Resources resources={0};
+    bool complete=nro_target(package,launcher) && path(manifest,"%s/.izstore-resources.tsv",directory) &&
+                  file_state(manifest)==REGULAR && resource_manifest(manifest,launcher,&resources,false);
+    for (unsigned i=0;complete && i<resources.count;++i) {
+        char target[STORE_PATH];
+        complete=bundle_target(directory,resources.rows[i].name,target,false) && file_state(target)==REGULAR;
+    }
+    free(resources.rows);
+    return !complete;
+}
+
 static bool resource_hash(const char *name, uint64_t size, char digest[65], Progress progress) {
     if (!size) {
         strcpy(digest,"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
@@ -160,6 +173,11 @@ static bool queue_change(Bundle *b, const char *relative, const char *scratch) {
     return !scratch || rename(scratch,stage)==0;
 }
 
+static bool unpack_space(uint64_t size, unsigned files, void *context, char *out) {
+    const Bundle *bundle=context;
+    return check_space(bundle->live,size,files,out);
+}
+
 static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, char *out) {
     Bundle *b=ctx;
     char dest[STORE_PATH], scratch[STORE_PATH], digest[65];
@@ -253,15 +271,17 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
     bool zipped=p->kind==PACKAGE_ZIP_NRO, had_zip=previous->kind==PACKAGE_ZIP_NRO;
     bool ok=flush(b.plan) && commit(live);
     out[0]=0;
-    if (ok && had_zip) ok=resource_manifest(manifest,prior_launch,&b.before,false) || message(out,"Invalid installed ZIP manifest.");
+    if (ok && had_zip && file_state(manifest)!=ABSENT)
+        ok=resource_manifest(manifest,prior_launch,&b.before,false) || message(out,"Invalid installed ZIP manifest.");
     if (ok && !remove) {
         PackageFile zip={.bytes=p->zip_bytes};
         strcpy(zip.name,"package.zip"); strcpy(zip.digest,p->zip_digest);
         const PackageFile *file=zipped ? &zip : &p->files[0];
         const char *target=zipped ? archive : staged;
         uint64_t total=file->bytes*(zipped?2:1);
-        if (p->release_url[0]) ok=stage_url(p->release_url,file,target,progress,0,total,out);
-        else ok=path(source,"%s" STORE_DIR "/payloads/%s/%s/%s",store->root,p->id,p->files[0].digest,file->name) &&
+        ok=check_space(live,file->bytes,1,out);
+        if (ok && p->release_url[0]) ok=stage_url(p->release_url,file,target,progress,0,total,out);
+        else if (ok) ok=path(source,"%s" STORE_DIR "/payloads/%s/%s/%s",store->root,p->id,p->files[0].digest,file->name) &&
                 (stage_file(source,target,file,progress,0,total) ||
                  message(out,"The local package is missing, damaged, or SD is full."));
         if (ok && legacy_zip_update(p,previous) && zip_app_local(archive,p,progress)) {
@@ -277,7 +297,7 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
             if (((!previous->count || moved) && state!=ABSENT) || resource_find(&b.before,launch))
                 ok=message(out,"The new NRO path is blocked or already belongs to another installation.");
         }
-        if (ok && zipped) ok=zip_visit(archive,p,b.launcher,progress,unpack_entry,&b,out);
+        if (ok && zipped) ok=zip_visit(archive,p,b.launcher,progress,unpack_space,unpack_entry,&b,out);
         if (ok && !valid_image(staged,p)) ok=message(out,"The executable is incompatible with this catalog entry.");
     }
     if (b.after.count) qsort(b.after.rows,b.after.count,sizeof(Resource),resource_order);
@@ -317,7 +337,10 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         return false;
     }
     if (remove) snprintf(out,STORE_MESSAGE,"Removed. Saved data is still on SD.");
-    else snprintf(out,STORE_MESSAGE,"%s %s",previous->count && compare_builds(previous,p)==UPDATE_AVAILABLE ?
-                  "Updated to" : "Installed",p->version);
+    else {
+        InstallState change=previous->count ? compare_builds(previous,p) : NOT_INSTALLED;
+        snprintf(out,STORE_MESSAGE,"%s %s",change==UPDATE_AVAILABLE ? "Updated to" :
+                 change==INSTALLED ? "Restored" : "Installed",p->version);
+    }
     return true;
 }

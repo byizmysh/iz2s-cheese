@@ -18,7 +18,7 @@ bool catalog_same_origin(const char *left, const char *right);
 bool github_latest_release(DownloadSink sink, void *context, const atomic_bool *cancel, char message[DOWNLOAD_MESSAGE]);
 bool github_probe(const char *url, char message[DOWNLOAD_MESSAGE]);
 bool catalog_download(const char *url, uint64_t limit, DownloadSink sink, void *context,
-                      char message[DOWNLOAD_MESSAGE]);
+                      const atomic_bool *cancel, char message[DOWNLOAD_MESSAGE]);
 bool github_download(const char *url, uint64_t size, DownloadSink sink, void *context,
                      const atomic_bool *cancel, char message[DOWNLOAD_MESSAGE]);
 

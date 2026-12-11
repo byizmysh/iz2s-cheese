@@ -81,6 +81,14 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert (live / 'res/help.txt').read_bytes() == b'new help' and (live / 'prefs.cfg').read_text() == 'new default'
     assert not (live / 'old.dat').exists() and (live / 'new.dat').read_bytes() == b'new'
     assert not run('updates')
+    (live / 'new.dat').unlink()
+    assert run('updates').strip() == 'demo'
+    assert 'Restored 2' in run('install','demo')
+    assert (live / 'new.dat').read_bytes() == b'new'
+    active.unlink()
+    assert run('updates').strip() == 'demo'
+    assert 'Restored 2' in run('install','demo')
+    assert active.read_bytes() == nro and save.read_bytes() == b'user save'
     clean()
 
     # Simulate a reset between two renames, then open the catalog twice.
@@ -212,13 +220,18 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     fetch(multi('10',b'new'))
     run('install','demo')
     assert resource.read_bytes()==b'new' and config.read_bytes()==b'edited'
+    target.unlink()
+    assert run('updates').strip()=='demo'
+    assert 'Restored 10' in run('install','demo')
+    assert target.read_bytes()==nro and config.read_bytes()==b'edited'
     # The IZA edition must still show the installed NRO when an IZA is listed.
     alternative = (app('iza','99') + f'file\t{len(nro)}\t{sha(nro)}\tlauncher.iza\n'
                    + f'github\t{base}demo.iza\n')
-    rows=multi('10',b'new')
+    rows=zip_rows('10')
     for variants in (rows+alternative, alternative+rows):
         fetch(variants)
-        assert run('list').strip().split('\t')[1:] == ['1','10','10']
+        selected=run('list').strip().split('\t')
+        assert selected[1:] == ['1','10','10'], selected
     # Recover an interrupted SD-wide publish and then switch back to a legacy feed.
     (live/'.izstore-zip.apply').write_text('1+\t/player/assets/theme\n')
     resource.rename(live/'.izstore-z0.bak')
@@ -240,6 +253,28 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     run('remove','demo')
     assert not target.exists() and not resource.exists() and not config.exists()
     member=original
+    clean()
+
+    # Disabling the source leaves a removable local installation.
+    wrap({'res/large.bin': bytes(256*1024)})
+    fetch(zip_rows('16'))
+    try:
+        os.environ['IZ_STORE_TEST_FS_BYTES']='1'
+        assert 'Not enough SD space' in run('raw-install','demo',code=1)
+        os.environ['IZ_STORE_TEST_FS_BYTES']=str(archive.stat().st_size+512)
+        assert 'Not enough SD space' in run('raw-install','demo',code=1)
+        assert not active.exists() and not (live/'res/large.bin').exists()
+    finally:
+        del os.environ['IZ_STORE_TEST_FS_BYTES']
+    run('install','demo')
+    settings.write_text('IZCATALOGS3\nsd-off\n0\t'+url+'\n')
+    os.environ['IZ_STORE_TEST_NO_DIR_SCAN']='1'
+    try:
+        assert not run('list') and run('installed').strip()=='demo'
+        run('remove','demo')
+    finally:
+        del os.environ['IZ_STORE_TEST_NO_DIR_SCAN']
+    assert not active.exists() and not run('installed') and save.exists()
     clean()
 
     # A flat executable can own the matching data directory, but not other apps.

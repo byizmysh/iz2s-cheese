@@ -56,13 +56,13 @@ Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X**
 
 Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Open community catalog**. Other GitHub repository URLs use `main/catalog/catalog.tsv`. A link to a specific TSV selects that file. When upgrading, Cheese switches the enabled community catalog to IZSTORE4 after the first successful download. If the device is offline, it can still show the previous cache. Other saved catalog addresses and enabled states carry over. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
 
-Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Refresh** to reload the list and keep the selected app in focus. Each URL has its own offline cache. A failed refresh can still use that source's last valid copy.
+Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Refresh** to reload the list and keep the selected app in focus. Each URL has its own offline cache. Cheese opens it first and checks for updates in the background. When two sources list the same build type from the same repository, Cheese prefers the newer numbered version. Open the app and press **Y → Switch source** to choose another listed source for this session.
 
 Cheese shows one card per app ID. It prefers IZA on IZ2S and NRO on kaiHEN. If enabled catalogs offer the same build type, Cheese uses the first in the Catalogs list. The kaiHEN edition hides IZA-only apps.
 
 For a local catalog, place `catalog.tsv` and `artwork.bin` in `/iz2s/modules/iz2s-cheese/catalog/` for IZA or `/switch/iz2s-cheese/catalog/` for NRO. Enable **SD card** under **Catalogs**. A local catalog already on the card is opened automatically on a clean start.
 
-Open an app and choose **Install** to download and install it. **Updates** shows changes for apps installed through Cheese. For numbered releases, the update button shows both versions and Cheese blocks downgrades. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review the installed and catalog versions before choosing **Switch build**. Apps installed manually appear under **Installed** and can be updated through their original installer.
+Open an app and choose **Install** to download and install it. **Updates** shows changes for apps installed through Cheese. For numbered releases, the update button shows both versions and Cheese blocks downgrades. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review the installed and catalog versions before choosing **Switch build**. **Installed** also shows apps managed by Cheese whose catalog has been disabled or removed. If a ZIP executable or resource is missing, open its card and choose **Repair**. Keep the original catalog enabled to download the package again. Apps installed manually can be updated through their original installer.
 
 ## Publish your own catalog
 

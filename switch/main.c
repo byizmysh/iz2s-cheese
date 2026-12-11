@@ -92,10 +92,6 @@ static void write_report(const Task *task, const char *catalog) {
     }
 }
 
-static void refresh_apps(Store *store) {
-    for (unsigned i = 0; i < store->count; ++i) store_refresh(store, &store->apps[i]);
-}
-
 static void progress(void *context, uint64_t done, uint64_t total) {
     Task *task = context;
     task->result_ready = false;
@@ -108,13 +104,20 @@ static
 void iz_store_run_task(void *context) {
     Task *task = context;
     task->result_ready = false;
-    if (task->command == REFRESH || task->command == LOAD_CATALOG || task->command == OPEN_CATALOGS) {
+    if (task->command == CACHED_START) {
+        task->ok=store_load(task->result,SD_ROOT,task->message);
+        task->result_ready=true;
+        network_status(task);
+    } else if (task->command == REFRESH || task->command == LOAD_CATALOG ||
+               task->command == OPEN_CATALOGS || task->command == BACKGROUND_CATALOGS) {
         CatalogRefreshMode mode = CATALOG_CACHED;
         if (task->command == REFRESH) mode = CATALOG_REFRESH;
-        if (task->command == OPEN_CATALOGS) mode = CATALOG_CHECK;
-        task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings, mode, task->message);
+        if (task->command == OPEN_CATALOGS || task->command==BACKGROUND_CATALOGS) mode = CATALOG_CHECK;
+        if (task->current->count) store_remember_legacy(task->current,&task->cancel);
+        task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings, mode, &task->cancel, task->message);
         task->result_ready = task->ok || task->result->count || task->command != REFRESH;
-        refresh_apps(task->result);
+        store_restore_sources(task->result,task->current);
+        store_inventory(task->result,true,&task->cancel);
         if (task->current->update_checked && !store_show_update(task->result,&task->current->update)) {
             task->ok = false;
             snprintf(task->message,sizeof task->message,"Not enough memory to display the update.");
@@ -133,12 +136,19 @@ void iz_store_run_task(void *context) {
         if (task->command == FETCH_LIST || task->command == STARTUP_CHECK) {
             store_clear(task->result);
             snprintf(task->result->root, sizeof task->result->root, "%s", SD_ROOT);
+            if (task->current->count) store_remember_legacy(task->current,&task->cancel);
             task->ok = store_fetch_list(task->result, &task->settings, task->message);
             task->result_ready = task->ok || task->result->count;
-            refresh_apps(task->result);
+            store_restore_sources(task->result,task->current);
+            store_inventory(task->result,true,&task->cancel);
             if (task->current->update_checked) store_show_update(task->result,&task->current->update);
             if (task->command == STARTUP_CHECK) write_report(task, task->message);
         }
+    } else if (task->command == CYCLE_SOURCE) {
+        unsigned index=(unsigned)(task->app-task->current->apps);
+        task->ok=store_clone(task->result,task->current) && store_cycle_source(task->result,index);
+        task->result_ready=task->ok;
+        if (!task->ok) snprintf(task->message,sizeof task->message,"Could not switch catalog source.");
     } else if (task->command == AUTO_UPDATE_CHECK) {
         store_clear(task->result);
         strcpy(task->result->root,task->current->root);
@@ -197,7 +207,7 @@ static bool start_task(Task *task, Thread *thread, View *view, const Store *stor
         result = threadStart(thread);
         if (R_FAILED(result)) threadClose(thread);
     }
-    if (command == AUTO_UPDATE_CHECK) return R_SUCCEEDED(result);
+    if (command == AUTO_UPDATE_CHECK || command==BACKGROUND_CATALOGS) return R_SUCCEEDED(result);
     view->busy = R_SUCCEEDED(result);
     view->failure = R_FAILED(result);
     view->percent = 0;
@@ -341,7 +351,7 @@ typedef struct Session {
     Artwork artwork;
     unsigned active;
     bool touched, check_on_start, dirty;
-    bool checking_release, show_release;
+    bool checking_catalog, checking_release, show_release;
     Command pending;
     const unsigned char *art_records;
     unsigned art_count;
@@ -406,7 +416,7 @@ static void open_session(Session *session, bool hosted) {
     session->check_on_start = access(CHECK_REQUEST, F_OK) == 0;
     session->dirty = true;
     store_settings_read(SD_ROOT, &session->view.settings);
-    start_task(&session->task, &session->thread, &session->view, &catalogs[0], &catalogs[1], OPEN_CATALOGS);
+    start_task(&session->task, &session->thread, &session->view, &catalogs[0], &catalogs[1], CACHED_START);
 }
 
 static bool tick_session(Session *session, unsigned pressed, bool touching, int x, int y) {
@@ -414,7 +424,21 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     Task *task = &session->task;
     Store *catalogs = session->catalogs;
     Store *store = &catalogs[session->active];
-    /* Serialize network operations, but allow browsing while GitHub responds. */
+    /* Keep a visible catalog immutable until the background worker finishes.
+     * Dialogs keep their original app and an explicit action takes precedence. */
+    if (session->checking_catalog && atomic_load(&task->done)) {
+        if (session->pending!=NO_JOB) {
+            threadWaitForExit(&session->thread);
+            threadClose(&session->thread);
+            session->checking_catalog=false;
+            view->busy=false;
+            start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],session->pending);
+            session->pending=NO_JOB;
+        } else if (view->screen==CATALOG || view->screen==SETTINGS) {
+            session->checking_catalog=false;
+            view->busy=true;
+        }
+    }
     if (session->checking_release && atomic_load(&task->done)) {
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
@@ -431,12 +455,13 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         }
         session->dirty = true;
     }
-    if (!session->checking_release && view->busy && atomic_load(&task->done)) {
+    if (!session->checking_release && !session->checking_catalog && view->busy && atomic_load(&task->done)) {
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
         const char *selected_id = view->count ? store->apps[view->visible[view->cursor]].package.id : NULL;
         bool app_action = task->command == INSTALL || task->command == UPDATE_STORE || task->command == REMOVE;
-        bool changed = task->result_ready && task->command != CHECK_NETWORK;
+        bool changed = task->result_ready && task->command != CHECK_NETWORK &&
+                       (task->command != BACKGROUND_CATALOGS || !atomic_load(&task->cancel));
         if (changed) session->active ^= 1u;
         store = &catalogs[session->active];
         if (changed && task->command == CHECK_STORE_UPDATE) session->show_release = true;
@@ -454,7 +479,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         snprintf(view->addresses, sizeof view->addresses, "%s", task->addresses);
         snprintf(view->github, sizeof view->github, "%s", task->github);
         if (task->command == REFRESH || task->command == LOAD_CATALOG || task->command == OPEN_CATALOGS ||
-            task->command == FETCH_LIST || task->command == STARTUP_CHECK) {
+            task->command == BACKGROUND_CATALOGS || task->command == FETCH_LIST || task->command == STARTUP_CHECK) {
             view->settings = task->settings;
             if (view->catalog_row > view->settings.count)
                 view->catalog_row = view->settings.count;
@@ -470,14 +495,21 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                 task->command == CHECK_NETWORK ? "GitHub connection test" :
                 task->command == UPDATE_STORE || task->command == CHECK_STORE_UPDATE ? "Cheese update" : "Catalog refresh");
         }
-        if (session->check_on_start && task->command == OPEN_CATALOGS) {
-            session->check_on_start = false;
-            view->screen = SETTINGS;
-            start_task(task, &session->thread, view, store, &catalogs[session->active ^ 1u], STARTUP_CHECK);
-        } else if (task->command == OPEN_CATALOGS && store_enabled_online_catalogs(&view->settings) &&
-                   store_can_check_automatically(store)) {
-            session->checking_release = start_task(task,&session->thread,view,store,
-                                                    &catalogs[session->active ^ 1u],AUTO_UPDATE_CHECK);
+        if (task->command==CACHED_START) {
+            if (session->check_on_start) {
+                session->check_on_start=false;
+                view->screen=SETTINGS;
+                start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],STARTUP_CHECK);
+            } else if (store->count || !store_enabled_online_catalogs(&view->settings)) {
+                session->checking_catalog=start_task(task,&session->thread,view,store,
+                                                      &catalogs[session->active ^ 1u],BACKGROUND_CATALOGS);
+            } else {
+                start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],OPEN_CATALOGS);
+            }
+        } else if ((task->command==OPEN_CATALOGS || task->command==BACKGROUND_CATALOGS) &&
+                    store_can_check_automatically(store) && store_enabled_online_catalogs(&view->settings)) {
+            session->checking_release=start_task(task,&session->thread,view,store,
+                                                  &catalogs[session->active ^ 1u],AUTO_UPDATE_CHECK);
         }
         session->dirty = true;
     }
@@ -516,11 +548,12 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         command == ONLY_CATALOG || command == APPLY_CATALOGS)
         command = configure_catalog(view, command) ? LOAD_CATALOG : NO_JOB;
     if (command != NO_JOB && !view->busy) {
-        if (session->checking_release) {
+        if (session->checking_release || session->checking_catalog) {
             session->pending = command;
             atomic_store(&task->cancel, true);
             view->busy = true;
-            strcpy(view->message,"Finishing the Cheese update check...");
+            strcpy(view->message,session->checking_catalog ? "Switching from the catalog refresh..." :
+                                                             "Finishing the Cheese update check...");
         } else start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],command);
     }
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
@@ -537,7 +570,7 @@ static bool step(Session *session, unsigned pressed) {
 }
 
 static void close_session(Session *session) {
-    if (session->view.busy || session->checking_release) {
+    if (session->view.busy || session->checking_release || session->checking_catalog) {
         atomic_store(&session->task.cancel, true);
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
@@ -587,7 +620,8 @@ uint32_t iz_store_iza_event(IzNativeApp *app, uint32_t event) {
         open_session(session, true);
     } else if (!session) return 0;
     else if (event == IZ_NATIVE_STOP) {
-        if ((session->view.busy || session->checking_release) && !atomic_load(&session->task.done)) {
+        if ((session->view.busy || session->checking_release || session->checking_catalog) &&
+            !atomic_load(&session->task.done)) {
             atomic_store(&session->task.cancel, true);
             return IZ_NATIVE_STOP_PENDING;
         }

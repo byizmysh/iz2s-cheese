@@ -327,7 +327,7 @@ bool zip_app_local(const char *source, const Package *p, Progress progress) {
 }
 
 bool zip_visit(const char *source, const Package *p, const char *launcher,
-               Progress progress, ZipVisitor visit, void *context, char out[STORE_MESSAGE]) {
+               Progress progress, ZipPreflight preflight, ZipVisitor visit, void *context, char out[STORE_MESSAGE]) {
     ZipReader reader={.progress=progress};
     reader.source=fopen(source,"rb");
     if (!reader.source) return fail(out,"Could not open the ZIP on SD.");
@@ -336,6 +336,7 @@ bool zip_visit(const char *source, const Package *p, const char *launcher,
     ZipEntry *entries=ok && files ? calloc(files,sizeof *entries) : NULL;
     if (!entries) ok=fail(out,"Invalid ZIP or ZIP directory too large.");
     if (ok) ok=collect_members(&reader,p,launcher,entries,&count,out);
+    if (ok && preflight) ok=preflight(reader.total,count,context,out);
     for (unsigned i=0;ok && i<count;++i) ok=visit(&reader,&entries[i],context,out);
     if (progress.cancel && atomic_load(progress.cancel)) ok=fail(out,"Installation cancelled.");
     mz_zip_reader_end(&reader.archive);

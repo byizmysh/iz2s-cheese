@@ -109,17 +109,20 @@ int main(int argc,char **argv) {
         assert(entry(app,IZ_NATIVE_STOP)==IZ_NATIVE_STOP_PENDING);
         worker(worker_arg);completed=1;
         assert(!entry(app,IZ_NATIVE_STOP));assert(creates==joins&&joins==closes);
-        missing=NULL;
+        missing=service_revision==1 ? "statvfs" : NULL;
     }
     assert(!entry(app,IZ_NATIVE_INIT));
     worker(worker_arg);completed=1;assert(!entry(app,IZ_NATIVE_FRAME));
+    worker(worker_arg);completed=1;assert(!entry(app,IZ_NATIVE_FRAME));
+    unsigned startup_tls=tls_open, startup_dns=dns_calls;
+    assert(tls_open==tls_close && sockets_closed==0);
     press(entry,app,1u<<2);press(entry,app,1u<<2); /* Catalogs > Add URL */
     assert(keyboard_open==1&&keyboard_show==1&&keyboard_close==1);
     press(entry,app,1u<<1);
     press(entry,app,1u<<11); /* Settings */
     press(entry,app,1u<<15);press(entry,app,1u<<15);press(entry,app,1u); /* Test GitHub */
     worker(worker_arg);completed=1;assert(!entry(app,IZ_NATIVE_FRAME));
-    assert(tls_open==1&&tls_close==1&&dns_calls==1&&sockets_closed==0);
+    assert(tls_open==startup_tls+1&&tls_close==tls_open&&dns_calls==startup_dns+1&&sockets_closed==0);
     assert(!entry(app,IZ_NATIVE_STOP));assert(creates==joins&&joins==closes);
     for(size_t i=0x700000;i<app->controls_bytes;++i)assert(((unsigned char*)app->controls)[i]==0x5a);
     free(app->data);free(app->controls);

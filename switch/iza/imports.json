@@ -73,6 +73,7 @@
   "sslExit",
   "sslInitialize",
   "stat",
+  "statvfs",
   "strcasecmp",
   "strchr",
   "strcmp",

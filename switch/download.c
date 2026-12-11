@@ -531,8 +531,8 @@ bool github_probe(const char *url, char out[DOWNLOAD_MESSAGE]) {
     return request_url(url, RELEASE_HEAD, 0, NULL, NULL, NULL, out);
 }
 
-bool catalog_download(const char *url, uint64_t limit, DownloadSink sink, void *context, char out[DOWNLOAD_MESSAGE]) {
-    return request_url(url, CATALOG_GET, limit, sink, context, NULL, out);
+bool catalog_download(const char *url, uint64_t limit, DownloadSink sink, void *context, const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    return request_url(url, CATALOG_GET, limit, sink, context, cancel, out);
 }
 
 bool github_latest_release(DownloadSink sink, void *context, const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {

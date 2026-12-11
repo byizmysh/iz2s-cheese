@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
         CatalogRefreshMode mode = CATALOG_CACHED;
         if (!strcmp(command, "refresh")) mode = CATALOG_REFRESH;
         if (!strcmp(command, "open-catalogs")) mode = CATALOG_CHECK;
-        bool ok = store_refresh_catalog(&store, argv[1], &view.settings, mode, message);
+        bool ok = store_refresh_catalog(&store, argv[1], &view.settings, mode, NULL, message);
         puts(message);
         return ok ? 0 : 1;
     }
@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
         printf("%u\n", store_read_artwork(&store, NULL));
         return 0;
     }
+    store_inventory(&store,true,NULL);
     const char *art = getenv("IZ_STORE_TEST_ARTWORK");
     for (unsigned i = 0; i < store.count; ++i) {
         store_refresh(&store, &store.apps[i]);
@@ -96,6 +97,7 @@ int main(int argc, char **argv) {
     if (!strcmp(command,"list")) {
         for (unsigned i = 0; i < store.count; ++i) {
             const App *app = &store.apps[i];
+            if (app->receipt_only) continue;
             printf("%s\t%u\t%s\t%s\n",app->package.id,app->state,app->installed_version,app->package.version);
         }
         return 0;
@@ -141,6 +143,12 @@ int main(int argc, char **argv) {
         view_input(&view, &store, BTN_A);
         selected = view.screen == ABOUT;
     }
+    if (!strcmp(command,"remove") || !strcmp(command,"raw-remove"))
+        for (unsigned i=0;i<store.count;++i)
+            if (store.apps[i].receipt_only && !strcmp(store.apps[i].package.id,argv[3])) {
+                view_input(&view,&store,BTN_R);
+                break;
+            }
     for (unsigned i = 0; i < view.count; ++i)
         if (!strcmp(store.apps[view.visible[i]].package.id,argv[3])) {
             view.cursor = i;
@@ -149,6 +157,12 @@ int main(int argc, char **argv) {
             break;
         }
     if (!selected) return 2;
+    if (!strcmp(command,"switch-source")) {
+        unsigned slot=view.visible[view.cursor];
+        if (view_input(&view,&store,BTN_Y)!=CYCLE_SOURCE || !store_cycle_source(&store,slot)) return 3;
+        printf("%s\n",store.apps[slot].package.version);
+        return 0;
+    }
     if (!strcmp(command,"picture")) return argc == 6 ? picture(argv[4],argv[5],&view) : 2;
     const App *app = &store.apps[view.visible[view.cursor]];
     bool result;
