@@ -44,7 +44,7 @@ By default, IZ2S Cheese installs apps to `/iz2s/modules/<id>/launcher.iza` or `/
 
 Copy [`iz2s-cheese.nro`](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro`. Launch **IZ2S Cheese** from the homebrew menu. By default, IZ2S Cheese installs apps to `/switch/<id>/<id>.nro`. IZA apps require IZ2S Platform.
 
-Cheese 0.10.0 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, both editions recognize the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
+Cheese 0.9.5 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, both editions recognize the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs
 
