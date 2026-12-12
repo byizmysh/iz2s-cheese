@@ -180,7 +180,8 @@ void iz_store_run_task(void *context) {
     atomic_store(&task->done, true);
 }
 
-static bool start_task(Task *task, Thread *thread, View *view, const Store *store, Store *next, Command command) {
+static bool start_task_for_app(Task *task, Thread *thread, View *view, const Store *store,
+                               Store *next, Command command, const App *app) {
     if (view->busy) return false;
     view->minimized = false;
     task->current = store;
@@ -188,14 +189,13 @@ static bool start_task(Task *task, Thread *thread, View *view, const Store *stor
     task->command = command;
     task->message[0] = 0;
     task->settings = view->settings;
-    task->app = command == UPDATE_STORE ? store_self_entry(store) :
-        view->count ? &store->apps[view->visible[view->cursor]] : NULL;
+    task->app = app;
     atomic_store(&task->done, false);
     atomic_store(&task->cancel, false);
     view->installing_zip = command == INSTALL && task->app && task->app->package.kind == PACKAGE_ZIP_NRO;
     view->local_zip = view->installing_zip && !task->app->package.release_url[0];
-    view->cancellable = view->installing_zip || ((command == INSTALL || command == UPDATE_STORE) &&
-                        task->app && task->app->package.release_url[0]);
+    view->cancellable = command==INSTALL ||
+                        (command==UPDATE_STORE && task->app && task->app->package.release_url[0]);
     snprintf(view->download_title, sizeof view->download_title, "%s", view->cancellable ? task->app->package.title : "");
     atomic_store(&task->percent, 0);
 #ifdef IZ_STORE_MODULE
@@ -223,6 +223,13 @@ static bool start_task(Task *task, Thread *thread, View *view, const Store *stor
         task->app && task->app->package.release_url[0] ? "Downloading" :
         "Copying and verifying files...");
     return view->busy;
+}
+
+static bool start_task(Task *task, Thread *thread, View *view, const Store *store,
+                       Store *next, Command command) {
+    const App *app=command==UPDATE_STORE ? store_self_entry(store) :
+                   view->count ? &store->apps[view->visible[view->cursor]] : NULL;
+    return start_task_for_app(task,thread,view,store,next,command,app);
 }
 
 static unsigned buttons(u64 keys) {
@@ -359,6 +366,42 @@ typedef struct Session {
     uint64_t held;
 } Session;
 
+static void enqueue_install(Session *session, const Store *store) {
+    View *view=&session->view;
+    if (!view->count) return;
+    InstallQueue *queue=&view->downloads;
+    bool first=install_queue_waiting(queue)==0 && install_queue_active(queue)<0;
+    const App *app=&store->apps[view->visible[view->cursor]];
+    EnqueueResult result=install_queue_add(queue,app);
+    if (result==QUEUE_ADDED) {
+        if (first) view_open_downloads(view);
+        if (session->checking_catalog || session->checking_release)
+            atomic_store(&session->task.cancel,true);
+    } else if (result==QUEUE_FULL) {
+        view_open_downloads(view);
+    }
+    session->dirty=true;
+}
+
+static void start_queued_install(Session *session, const Store *store) {
+    View *view=&session->view;
+    InstallQueue *queue=&view->downloads;
+    if (view->busy || session->checking_catalog || session->checking_release ||
+        !install_queue_waiting(queue)) return;
+    session->dirty=true;
+    unsigned slot;
+    int row;
+    while ((row=install_queue_take(queue,store,&slot))>=0) {
+        if (start_task_for_app(&session->task,&session->thread,view,store,
+                              &session->catalogs[session->active ^ 1u],INSTALL,&store->apps[slot])) {
+            view->minimized=true;
+            if (view->screen==DOWNLOADS) view->download_row=(unsigned)row;
+            return;
+        }
+        install_queue_finish(&queue->jobs[row],DOWNLOAD_FAILED,view->message);
+    }
+}
+
 static void reset_artwork(Session *session) {
     memset(session->artwork.used, 0, sizeof session->artwork.used);
     session->cache_next = 0;
@@ -377,7 +420,7 @@ static bool embedded_icon(const Session *session, const App *app, uint32_t *pixe
 }
 
 static void load_artwork(Session *session, const Store *store) {
-    if (session->view.busy && !session->view.minimized) return;
+    if (session->view.screen==DOWNLOADS || (session->view.busy && !session->view.minimized)) return;
     const View *view = &session->view;
     Artwork *artwork = &session->artwork;
     unsigned first = view->cursor / STORE_PAGE_SIZE * STORE_PAGE_SIZE;
@@ -427,14 +470,16 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     /* Keep a visible catalog immutable until the background worker finishes.
      * Dialogs keep their original app and an explicit action takes precedence. */
     if (session->checking_catalog && atomic_load(&task->done)) {
-        if (session->pending!=NO_JOB) {
+        if (session->pending!=NO_JOB || install_queue_waiting(&view->downloads)) {
             threadWaitForExit(&session->thread);
             threadClose(&session->thread);
             session->checking_catalog=false;
             view->busy=false;
-            start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],session->pending);
-            session->pending=NO_JOB;
-        } else if (view->screen==CATALOG || view->screen==SETTINGS) {
+            if (session->pending!=NO_JOB) {
+                start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],session->pending);
+                session->pending=NO_JOB;
+            }
+        } else if (view->screen==CATALOG || view->screen==SETTINGS || view->screen==DOWNLOADS) {
             session->checking_catalog=false;
             view->busy=true;
         }
@@ -469,6 +514,12 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         if (changed && app_action && task->command != UPDATE_STORE) {
             int slot = artwork_slot(&session->artwork, (unsigned)(task->app - task->current->apps));
             if (slot >= 0) session->artwork.used[slot] = false;
+        }
+        int finished=install_queue_active(&view->downloads);
+        if (task->command==INSTALL && finished>=0) {
+            DownloadState state=task->ok ? DOWNLOAD_INSTALLED :
+                atomic_load(&task->cancel) ? DOWNLOAD_CANCELLED : DOWNLOAD_FAILED;
+            install_queue_finish(&view->downloads.jobs[finished],state,task->message);
         }
         view->busy = false;
         view->failure = !task->ok && !atomic_load(&task->cancel);
@@ -514,7 +565,8 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         session->dirty = true;
     }
     /* Keep a confirmed action bound to the exact card the user saw. */
-    if (!view->busy && session->show_release && (view->screen == CATALOG || view->screen == SETTINGS)) {
+    if (!view->busy && !install_queue_waiting(&view->downloads) && session->show_release &&
+        (view->screen == CATALOG || view->screen == SETTINGS)) {
         char selected[sizeof ((Package *)0)->id] = "";
         if (view->count) strcpy(selected,store->apps[view->visible[view->cursor]].package.id);
         if (store->update_checked && store_show_update(store,&store->update)) {
@@ -528,6 +580,14 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     if (view->busy && percent != view->percent) { view->percent = percent; session->dirty = true; }
     Command command = view_input(view, store, pressed);
     if (touching && !session->touched && !pressed) command = view_touch(view, store, x, y);
+    if (command==INSTALL) {
+        enqueue_install(session,store);
+        command=NO_JOB;
+    } else if (command==REMOVE_QUEUED_DOWNLOAD) {
+        install_queue_finish(&view->downloads.jobs[view->download_row],DOWNLOAD_CANCELLED,"Removed from queue.");
+        session->dirty=true;
+        command=NO_JOB;
+    }
     if (command == CANCEL_DOWNLOAD) {
         atomic_store(&task->cancel, true);
         view->cancellable = false;
@@ -547,7 +607,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         command == REMOVE_CATALOG || command == ENABLE_COMMUNITY ||
         command == ONLY_CATALOG || command == APPLY_CATALOGS)
         command = configure_catalog(view, command) ? LOAD_CATALOG : NO_JOB;
-    if (command != NO_JOB && !view->busy) {
+    if (command != NO_JOB && !view->busy && !install_queue_waiting(&view->downloads)) {
         if (session->checking_release || session->checking_catalog) {
             session->pending = command;
             atomic_store(&task->cancel, true);
@@ -558,6 +618,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     }
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
     session->touched = touching;
+    start_queued_install(session,store);
     load_artwork(session, store);
     return true;
 }

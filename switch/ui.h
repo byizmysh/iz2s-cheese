@@ -17,6 +17,7 @@
 #define FONT_GLYPHS 95
 #define FONT_COUNT 4
 #define SEARCH_BYTES 96
+#define INSTALL_QUEUE_CAPACITY 16
 
 typedef struct {
     uint8_t advance[FONT_GLYPHS];
@@ -33,11 +34,11 @@ typedef struct {
 } Artwork;
 
 typedef enum { CATALOG, DETAILS, CONFIRM_REMOVE, SETTINGS, CONFIRM_COMPATIBILITY, CATALOG_SETTINGS,
-               SETTINGS_RESULT, REPOSITORY, ABOUT, CONFIRM_REMOVE_CATALOG } Screen;
+               SETTINGS_RESULT, REPOSITORY, ABOUT, CONFIRM_REMOVE_CATALOG, DOWNLOADS } Screen;
 typedef enum {
     NO_JOB, REFRESH, INSTALL, UPDATE_STORE, REMOVE, EXIT, FETCH_LIST, CHECK_NETWORK,
     STARTUP_CHECK, CANCEL_DOWNLOAD, LOAD_CATALOG, OPEN_CATALOGS, CHECK_STORE_UPDATE,
-    CACHED_START, BACKGROUND_CATALOGS, CYCLE_SOURCE,
+    CACHED_START, BACKGROUND_CATALOGS, CYCLE_SOURCE, REMOVE_QUEUED_DOWNLOAD,
     AUTO_UPDATE_CHECK, ONLY_CATALOG, APPLY_CATALOGS, ADD_CATALOG, EDIT_CATALOG, TOGGLE_CATALOG, REMOVE_CATALOG, ENABLE_COMMUNITY, EDIT_SEARCH
 } Command;
 enum {
@@ -51,9 +52,37 @@ typedef enum {
     BTN_ZL = 4096u, BTN_ZR = 8192u
 } Button;
 
+typedef enum {
+    DOWNLOAD_WAITING, DOWNLOAD_RUNNING, DOWNLOAD_INSTALLED, DOWNLOAD_FAILED, DOWNLOAD_CANCELLED
+} DownloadState;
+
+typedef struct {
+    char id[48], title[64], version[24];
+    char digest[65], zip_digest[65], url[RELEASE_URL_MAX];
+    PackageKind kind;
+    DownloadState state;
+    char message[STORE_MESSAGE];
+} Download;
+
+typedef struct {
+    Download jobs[INSTALL_QUEUE_CAPACITY];
+    unsigned count;
+} InstallQueue;
+
+typedef enum { QUEUE_ADDED, QUEUE_DUPLICATE, QUEUE_FULL } EnqueueResult;
+
+EnqueueResult install_queue_add(InstallQueue *queue, const App *app);
+bool install_queue_contains(const InstallQueue *queue, const char *id);
+int install_queue_active(const InstallQueue *queue);
+unsigned install_queue_waiting(const InstallQueue *queue);
+int install_queue_take(InstallQueue *queue, const Store *store, unsigned *slot);
+void install_queue_finish(Download *job, DownloadState state, const char *message);
+
 typedef struct {
     Screen screen;
-    Screen catalogs_back;
+    Screen catalogs_back, downloads_back;
+    InstallQueue downloads;
+    unsigned download_row;
     unsigned filter, cursor, count;
     unsigned settings_row;
     unsigned catalog_row;
@@ -81,6 +110,7 @@ void artwork_update(Artwork *art, const char *folder, const Store *store);
 void view_filter(View *view, const Store *store);
 bool view_focus_app(View *view, const Store *store, const char *id);
 void view_search(View *view, const Store *store, const char *query);
+void view_open_downloads(View *view);
 Command view_input(View *view, const Store *store, unsigned buttons);
 Command view_touch(View *view, const Store *store, int x, int y);
 #ifdef IZ_STORE_MODULE

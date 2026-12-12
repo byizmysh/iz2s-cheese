@@ -4,6 +4,76 @@
 #include <string.h>
 #include <stdlib.h>
 
+static bool outstanding(const Download *job) {
+    return job->state==DOWNLOAD_WAITING || job->state==DOWNLOAD_RUNNING;
+}
+
+bool install_queue_contains(const InstallQueue *queue, const char *id) {
+    for (unsigned i=0;i<queue->count;++i)
+        if (outstanding(&queue->jobs[i]) && !strcmp(queue->jobs[i].id,id)) return true;
+    return false;
+}
+
+int install_queue_active(const InstallQueue *queue) {
+    for (unsigned i=0;i<queue->count;++i)
+        if (queue->jobs[i].state==DOWNLOAD_RUNNING) return (int)i;
+    return -1;
+}
+
+unsigned install_queue_waiting(const InstallQueue *queue) {
+    unsigned waiting=0;
+    for (unsigned i=0;i<queue->count;++i) waiting+=queue->jobs[i].state==DOWNLOAD_WAITING;
+    return waiting;
+}
+
+EnqueueResult install_queue_add(InstallQueue *queue, const App *app) {
+    const Package *package=&app->package;
+    if (install_queue_contains(queue,package->id)) return QUEUE_DUPLICATE;
+    if (queue->count==INSTALL_QUEUE_CAPACITY) {
+        unsigned i=0;
+        while (i<queue->count && outstanding(&queue->jobs[i])) ++i;
+        if (i==queue->count) return QUEUE_FULL;
+        --queue->count;
+        memmove(&queue->jobs[i],&queue->jobs[i+1],(queue->count-i)*sizeof queue->jobs[0]);
+    }
+    Download *job=&queue->jobs[queue->count++];
+    *job=(Download){.kind=package->kind,.state=DOWNLOAD_WAITING};
+    strcpy(job->id,package->id);
+    strcpy(job->title,package->title);
+    strcpy(job->version,package->version);
+    strcpy(job->digest,package->files[0].digest);
+    strcpy(job->zip_digest,package->zip_digest);
+    strcpy(job->url,package->release_url);
+    return QUEUE_ADDED;
+}
+
+void install_queue_finish(Download *job, DownloadState state, const char *message) {
+    job->state=state;
+    snprintf(job->message,sizeof job->message,"%s",message);
+}
+
+int install_queue_take(InstallQueue *queue, const Store *store, unsigned *slot) {
+    if (install_queue_active(queue)>=0) return -1;
+    for (unsigned i=0;i<queue->count;++i) {
+        Download *job=&queue->jobs[i];
+        if (job->state!=DOWNLOAD_WAITING) continue;
+        for (unsigned index=0;index<store->count;++index) {
+            const App *app=&store->apps[index];
+            const Package *package=&app->package;
+            if (app->receipt_only || package->kind!=job->kind || strcmp(package->id,job->id) ||
+                strcmp(package->version,job->version) || strcmp(package->files[0].digest,job->digest) ||
+                strcmp(package->zip_digest,job->zip_digest) || strcmp(package->release_url,job->url)) continue;
+            *slot=index;
+            job->state=DOWNLOAD_RUNNING;
+            return (int)i;
+        }
+        install_queue_finish(job,DOWNLOAD_FAILED,"This build changed in the catalog. Open the app and add it again.");
+    }
+    return -1;
+}
+
+enum { DOWNLOAD_ROWS = 5, DOWNLOAD_Y = 150, DOWNLOAD_STEP = 65 };
+
 enum { FILTER_ALL, FILTER_INSTALLED, FILTER_UPDATES, FILTER_TOOLS,
     FILTER_MEDIA, FILTER_EMULATORS, FILTER_GAMES, FILTERS };
 enum { PAGE_SIZE = STORE_PAGE_SIZE, CARD_X = 272, CARD_Y = 142, CARD_H = 302, CARD_GAP = 14 };
@@ -270,6 +340,18 @@ static bool managed(const App *app) {
     return strcmp(app->package.id, "iz2s-cheese") && app->state != EXTERNAL && installed_state(app->state);
 }
 
+static bool queue_engaged(const View *view) {
+    return install_queue_active(&view->downloads)>=0 || install_queue_waiting(&view->downloads)>0;
+}
+
+static const char *detail_action(const App *app, const View *view) {
+    const char *action=primary(app);
+    if (!queue_engaged(view)) return view->busy ? NULL : action;
+    if (!action || !strcmp(app->package.id,"iz2s-cheese") ||
+        install_queue_contains(&view->downloads,app->package.id)) return NULL;
+    return "Add to queue";
+}
+
 static void action_button(Canvas *canvas, int x, int y, int width, const char *letter,
                           const char *caption, bool filled) {
     rounded(canvas,x,y,width,46,12,accent,accent);
@@ -496,13 +578,16 @@ static void detail(Canvas *canvas, const Store *store, const App *app, const Vie
         label(canvas,x,515,370,SMALL,dim,destination);
     if (app->receipt_only)
         label(canvas,x,516,670,SMALL,dim,"Saved installation. Catalog entry unavailable.");
-    const char *action = primary(app);
+    const char *action = detail_action(app,view);
     int button_width = detail_action_width(app);
-    if (action && !view->busy) {
-        if (app->state == UPDATE_AVAILABLE && managed(app)) update_button(canvas,x,550,button_width,app);
+    if (action) {
+        if (!queue_engaged(view) && app->state==UPDATE_AVAILABLE && managed(app))
+            update_button(canvas,x,550,button_width,app);
         else action_button(canvas,x,550,button_width,"A",action,true);
+    } else if (install_queue_contains(&view->downloads,app->package.id)) {
+        label(canvas,x,565,500,SMALL,accent,"In the download queue");
     }
-    if (managed(app) && !view->busy) {
+    if (managed(app) && !view->busy && !queue_engaged(view)) {
         int remove_x = action ? x+button_width+13 : x;
         action_button(canvas,remove_x,550,180,"X","Remove",false);
     }
@@ -743,6 +828,63 @@ static void dialog(Canvas *canvas, const Store *store, const App *app, const Vie
     action_button(canvas,660,415,235,"B","Cancel",false);
 }
 
+static const char *download_status(const Download *job, const View *view) {
+    switch (job->state) {
+        case DOWNLOAD_WAITING: return "Waiting";
+        case DOWNLOAD_RUNNING:
+            if (!view->cancellable) return "Cancelling";
+            if (view->percent>=99) return "Finishing";
+            if (view->installing_zip && view->percent>=49) return "Installing ZIP";
+            return job->url[0] ? "Downloading" : "Installing";
+        case DOWNLOAD_INSTALLED: return "Installed";
+        case DOWNLOAD_FAILED: return "Failed";
+        default: return "Cancelled";
+    }
+}
+
+static void draw_downloads(Canvas *canvas, const View *view) {
+    const InstallQueue *queue=&view->downloads;
+    label(canvas,CARD_X,44,700,LARGE,ink,"Downloads");
+    char count[64];
+    unsigned waiting=install_queue_waiting(queue);
+    bool full=waiting+(install_queue_active(queue)>=0)==INSTALL_QUEUE_CAPACITY;
+    snprintf(count,sizeof count,"%u waiting%s",waiting,full ? "  |  Queue full" : "");
+    label(canvas,CARD_X,105,400,SMALL,muted,count);
+    unsigned start=view->download_row / DOWNLOAD_ROWS * DOWNLOAD_ROWS;
+    const Download *job=NULL;
+    for (unsigned i=start;i<queue->count && i<start+DOWNLOAD_ROWS;++i) {
+        const Download *row=&queue->jobs[i];
+        int y=DOWNLOAD_Y+(int)(i-start)*DOWNLOAD_STEP;
+        bool selected=i==view->download_row;
+        rounded(canvas,CARD_X,y,952,55,10,selected?bar:panel,selected?accent:bar);
+        label(canvas,CARD_X+18,y+11,528,NORMAL,ink,row->title);
+        uint32_t color=row->state==DOWNLOAD_FAILED ? warning :
+                       row->state==DOWNLOAD_INSTALLED ? success : accent;
+        label(canvas,820,y+13,205,SMALL,color,download_status(row,view));
+        if (row->state==DOWNLOAD_RUNNING) {
+            char percent[16];
+            snprintf(percent,sizeof percent,"%u%%",view->percent);
+            label(canvas,1125,y+13,80,SMALL,accent,percent);
+            rectangle(canvas,1028,y+28,85,4,edge);
+            rectangle(canvas,1028,y+28,(int)view->percent*85/100,4,success);
+        }
+        if (selected) job=row;
+    }
+    if (!queue->count) label(canvas,CARD_X,200,880,MEDIUM,muted,"No downloads yet.");
+    if (job && job->message[0])
+        wrap(canvas,CARD_X,542,935,3,SMALL,job->state==DOWNLOAD_FAILED?warning:muted,job->message);
+    if (queue->count>DOWNLOAD_ROWS) {
+        if (start) action_button(canvas,968,479,120,"L","Prev",false);
+        if (start+DOWNLOAD_ROWS<queue->count) action_button(canvas,1103,479,121,"R","Next",false);
+    }
+    rectangle(canvas,0,654,LAYOUT_WIDTH,LAYOUT_HEIGHT-654,bar);
+    rectangle(canvas,0,654,LAYOUT_WIDTH,1,edge);
+    if (job && (job->state==DOWNLOAD_WAITING ||
+        (job->state==DOWNLOAD_RUNNING && view->cancellable)))
+        footer_key(canvas,490,"X",job->state==DOWNLOAD_WAITING ? "Remove from queue" : "Cancel download",false);
+    footer_key(canvas,1071,"B",queue_engaged(view)?"Minimize":"Back",false);
+}
+
 void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
     Canvas canvas = {pixels,stride,art};
     for (int y = 0; y < SCREEN_HEIGHT; ++y) {
@@ -795,6 +937,10 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         draw_github_mark(&canvas,31,601,muted);
         label(&canvas,65,602,153,SMALL,muted,"@byizmysh");
     }
+    if (view->screen==DOWNLOADS) {
+        draw_downloads(&canvas,view);
+        return;
+    }
     const App *app = view->count ? &store->apps[view->visible[view->cursor]] : NULL;
     bool modal = view->screen == ABOUT || view->screen == REPOSITORY ||
         view->screen == SETTINGS_RESULT || view->screen == CONFIRM_REMOVE_CATALOG ||
@@ -815,9 +961,10 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             int query_x = left+results_width+18;
             label(&canvas,query_x,72,SEARCH_X-query_x-20,SMALL,muted,view->search);
         }
-        if (store->count && !view->busy) {
+        if (store->count && (!view->busy || queue_engaged(view))) {
             action_button(&canvas,SEARCH_X,HEADER_ACTION_Y,SEARCH_W,"ZR",view->search[0]?"Edit search":"Search",false);
-            action_button(&canvas,CATALOGS_X,HEADER_ACTION_Y,CATALOGS_W,"X","Catalogs",false);
+            if (!queue_engaged(view))
+                action_button(&canvas,CATALOGS_X,HEADER_ACTION_Y,CATALOGS_W,"X","Catalogs",false);
         }
         rectangle(&canvas,left,104,1234-left,1,edge);
         unsigned start = view->cursor / PAGE_SIZE * PAGE_SIZE;
@@ -871,7 +1018,12 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
     if (view->busy && view->minimized) {
         rounded(&canvas,CARD_X,608,952,39,11,panel,bar);
         label(&canvas,CARD_X+14,612,130,SMALL,accent,view->cancellable ? (view->installing_zip ? "Installing ZIP" : "Downloading") : "Cancelling...");
-        label(&canvas,CARD_X+150,612,430,SMALL,ink,view->download_title);
+        label(&canvas,CARD_X+150,612,queue_engaged(view)?320:430,SMALL,ink,view->download_title);
+        if (queue_engaged(view)) {
+            char queued[24];
+            snprintf(queued,sizeof queued,"%u queued",install_queue_waiting(&view->downloads));
+            label(&canvas,748,612,110,SMALL,muted,queued);
+        }
         rectangle(&canvas,864,625,190,4,edge);
         rectangle(&canvas,864,625,(int)view->percent*190/100,4,success);
         char percent[16];
@@ -896,8 +1048,9 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             footer_key(&canvas,264,"ZL",compact?"Expand":"Compact",false);
         }
         if (store->count || view->busy) footer_key(&canvas,490,"Y",view->busy?"Download":"Refresh",false);
+        if (view->downloads.count && !view->busy) footer_key(&canvas,622,"+","Downloads",false);
         if (view->count) footer_key(&canvas,773,"A","Details",true);
-        footer_key(&canvas,916,"-","Settings",false);
+        if (!queue_engaged(view)) footer_key(&canvas,916,"-","Settings",false);
         footer_key(&canvas,1071,"B",view->busy?"Download":view->search[0]?"Clear search":"Exit",false);
     } else if (view->screen == CATALOG_SETTINGS) {
         if (view->settings.count < STORE_MAX_CATALOGS) footer_key(&canvas,272,"X","Add URL",false);
@@ -1026,7 +1179,8 @@ void view_filter(View *view, const Store *store) {
             selected_filter(view->filter, &store->apps[i]) &&
             search_matches(&store->apps[i].package, view->search)) view->visible[view->count++] = i;
     if (view->cursor >= view->count) view->cursor = view->count ? view->count-1 : 0;
-    if (!view->count && !settings_screen(view->screen) && view->screen != ABOUT) view->screen = CATALOG;
+    if (!view->count && !settings_screen(view->screen) && view->screen != ABOUT &&
+        view->screen != DOWNLOADS) view->screen = CATALOG;
 }
 
 static void open_catalogs(View *view) {
@@ -1051,8 +1205,46 @@ static Command settings_action(View *view) {
     return NO_JOB;
 }
 
+void view_open_downloads(View *view) {
+    if (view->screen==DOWNLOADS) return;
+    view->downloads_back=view->screen;
+    view->screen=DOWNLOADS;
+    int running=install_queue_active(&view->downloads);
+    if (running>=0) view->download_row=(unsigned)running;
+    else if (view->downloads.count) view->download_row=view->downloads.count-1;
+}
+
+static Command downloads_input(View *view, unsigned buttons) {
+    const InstallQueue *queue=&view->downloads;
+    unsigned row=view->download_row;
+    if (buttons & (BTN_B | BTN_Y | BTN_PLUS)) {
+        view->screen=view->count ? view->downloads_back : CATALOG;
+    } else if ((buttons & BTN_UP) && row>0) --view->download_row;
+    else if ((buttons & BTN_DOWN) && row+1<queue->count) ++view->download_row;
+    else if ((buttons & BTN_L) && row>=DOWNLOAD_ROWS)
+        view->download_row=(row/DOWNLOAD_ROWS-1)*DOWNLOAD_ROWS;
+    else if ((buttons & BTN_R) && (row/DOWNLOAD_ROWS+1)*DOWNLOAD_ROWS<queue->count)
+        view->download_row=(row/DOWNLOAD_ROWS+1)*DOWNLOAD_ROWS;
+    else if ((buttons & BTN_X) && row<queue->count) {
+        if (queue->jobs[row].state==DOWNLOAD_WAITING) return REMOVE_QUEUED_DOWNLOAD;
+        if (queue->jobs[row].state==DOWNLOAD_RUNNING && view->cancellable) return CANCEL_DOWNLOAD;
+    }
+    return NO_JOB;
+}
+
 Command view_input(View *view, const Store *store, unsigned buttons) {
-    if (view->busy) {
+    if (view->screen==DOWNLOADS) return downloads_input(view,buttons);
+    if (queue_engaged(view)) {
+        if ((buttons & (BTN_PLUS | BTN_Y)) ||
+            ((buttons & BTN_B) && view->screen==CATALOG && !view->search[0])) {
+            view_open_downloads(view);
+            return NO_JOB;
+        }
+        buttons &= ~(BTN_X | BTN_MINUS);
+    } else if (!view->busy && view->screen==CATALOG && view->downloads.count && (buttons & BTN_PLUS)) {
+        view_open_downloads(view);
+        return NO_JOB;
+    } else if (view->busy) {
         if (!view->download_title[0]) return NO_JOB;
         if (buttons & BTN_Y) { view->minimized = !view->minimized; return NO_JOB; }
         if (!view->minimized)
@@ -1139,7 +1331,7 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
             if (url[0]) view->screen = REPOSITORY;
         }
         else if ((buttons & BTN_X) && managed(app)) view->screen = CONFIRM_REMOVE;
-        else if ((buttons & BTN_A) && primary(app)) {
+        else if ((buttons & BTN_A) && detail_action(app,view)) {
             if (!strcmp(app->package.id,"iz2s-cheese")) {
                 view->update_from_details = true;
                 view->update_result = false;
@@ -1188,7 +1380,25 @@ static bool hit(int x, int y, int left, int top, int width, int height) {
 }
 
 Command view_touch(View *view, const Store *store, int x, int y) {
-    if (view->busy) {
+    if (view->screen==DOWNLOADS) {
+        if (hit(x,y,1062,654,218,66)) return downloads_input(view,BTN_B);
+        if (hit(x,y,479,654,420,66)) return downloads_input(view,BTN_X);
+        if (hit(x,y,968,479,120,46)) return downloads_input(view,BTN_L);
+        if (hit(x,y,1103,479,121,46)) return downloads_input(view,BTN_R);
+        unsigned start=view->download_row/DOWNLOAD_ROWS*DOWNLOAD_ROWS;
+        for (unsigned i=0;i<DOWNLOAD_ROWS && start+i<view->downloads.count;++i)
+            if (hit(x,y,CARD_X,DOWNLOAD_Y+(int)i*DOWNLOAD_STEP,952,55)) {
+                view->download_row=start+i;
+                break;
+            }
+        return NO_JOB;
+    }
+    if (queue_engaged(view)) {
+        if (hit(x,y,CARD_X,608,952,39)) {
+            view_open_downloads(view);
+            return NO_JOB;
+        }
+    } else if (view->busy) {
         if (!view->download_title[0]) return NO_JOB;
         if (!view->minimized) {
             if (hit(x,y,582,452,220,46)) return view_input(view,store,BTN_Y);
@@ -1248,10 +1458,10 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         if (hit(x,y,530,333,670,66)) return view_input(view,store,BTN_R);
         if (hit(x,y,575,654,223,66) || hit(x,y,530,513,670,32))
             return view_input(view,store,BTN_Y);
-        bool action = primary(app) != NULL;
+        bool action = detail_action(app,view) != NULL;
         int width = detail_action_width(app);
         if (action && hit(x,y,530,550,width,46)) return view_input(view,store,BTN_A);
-        if (managed(app) && hit(x,y,action?530+width+13:530,550,180,46)) return view_input(view,store,BTN_X);
+        if (managed(app) && !view->busy && !queue_engaged(view) && hit(x,y,action?530+width+13:530,550,180,46)) return view_input(view,store,BTN_X);
         return NO_JOB;
     }
     int rail = rail_width(view, store);
@@ -1277,7 +1487,9 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         view->cursor = 0;
         view_filter(view,store);
     }
-    if ((store->count || view->busy) && hit(x,y,479,654,195,66)) return view_input(view,store,BTN_Y);
+    if (!view->busy && view->downloads.count && hit(x,y,617,654,150,66))
+        return view_input(view,store,BTN_PLUS);
+    if ((store->count || view->busy) && hit(x,y,479,654,138,66)) return view_input(view,store,BTN_Y);
     unsigned start = view->cursor / PAGE_SIZE * PAGE_SIZE;
     int page_y = view->busy && view->minimized ? 576 : PAGE_Y;
     int page_height = view->busy && view->minimized ? 30 : PAGE_BUTTON_H;

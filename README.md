@@ -30,7 +30,7 @@ GitHub Releases provides the standalone NRO build for Switch 2 homebrew launcher
 
 Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro` and open **IZ2S Cheese** from the console's homebrew menu. By default, Cheese installs apps at `/switch/<id>/<id>.nro`.
 
-Cheese 0.9.5 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
+Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs
 
@@ -49,6 +49,10 @@ The NRO release shows one card for each app with a compatible NRO or ZIP build.
 For a local catalog, place `catalog.tsv` and `artwork.bin` in `/switch/iz2s-cheese/catalog/`. Enable **SD card** under **Catalogs**. A local catalog already on the card is opened automatically on a clean start.
 
 Open an app and choose **Install** to download and install it. **Updates** shows changes for apps installed through Cheese. For numbered releases, the update button shows both versions and Cheese blocks downgrades. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review the installed and catalog versions before choosing **Switch build**. **Installed** also shows apps managed by Cheese whose catalog has been disabled or removed. If a ZIP executable or resource is missing, open its card and choose **Repair**. Keep the original catalog enabled to download the package again. Apps installed manually can be updated through their original installer.
+
+## Queue downloads
+
+Choose **Install**, **Update**, or **Repair** to start a job. Press **Y** to minimize Downloads, then open another app and choose **Add to queue**. Cheese downloads and installs each app in order. Open Downloads with **Y** while a job is running or **+** from the catalog to see recent results. Select a row and press **X** to remove a waiting job or cancel the current download.
 
 ## Publish your own catalog
 

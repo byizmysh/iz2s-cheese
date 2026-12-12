@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sb4/native-app.h>
 
 typedef uint32_t (*Entry)(IzNativeApp *, uint32_t);
@@ -17,6 +19,9 @@ static void (*worker)(void *);
 static void *worker_arg;
 static char report[128];
 static uint64_t held;
+static bool queue_fixture;
+static unsigned install_attempts;
+static char attempted[4][48];
 static unsigned keyboard_open, keyboard_show, keyboard_close, tls_open, tls_close, sockets_closed, dns_calls;
 static unsigned char *read_file(const char *path, size_t *bytes) {
     FILE *f=fopen(path,"rb"); assert(f); assert(!fseek(f,0,SEEK_END));
@@ -32,7 +37,84 @@ static uint32_t start(void *t) {(void)t;return 0;}
 static uint32_t join(void *t) {(void)t;assert(completed);++joins;return 0;}
 static uint32_t close_thread(void *t) {(void)t;++closes;return 0;}
 static int no_file(void) {errno=ENOENT;return -1;}
-static FILE *no_stream(const char *p,const char *m) {(void)p;(void)m;errno=ENOENT;return NULL;}
+#define TEST_SETTINGS "sdmc:/iz2s/iz2s-cheese/settings.txt"
+#define TEST_CATALOG "sdmc:/iz2s/modules/iz2s-cheese/catalog/catalog.tsv"
+#define TEST_NRO(ID) "app\tqueue-" ID "\tnro\t1.0\tQueue " ID "\tExample\tTools\tTest.\n" \
+    "file\t512\t0000000000000000000000000000000000000000000000000000000000000000\tlauncher.nro\n"
+static char queue_catalog[]="IZSTORE4\n" TEST_NRO("a") TEST_NRO("b") TEST_NRO("c") TEST_NRO("d");
+static char queue_settings[]="IZCATALOGS3\nsd-on\n";
+typedef struct {
+    unsigned char newlib_file[184];
+    const char *text;
+    size_t position;
+} MockStream;
+
+static FILE *mock_fopen(const char *path,const char *mode) {
+    const char *text=NULL;
+    if (queue_fixture && !strcmp(mode,"rb")) {
+        if (!strcmp(path,TEST_CATALOG)) text=queue_catalog;
+        if (!strcmp(path,TEST_SETTINGS)) text=queue_settings;
+    }
+    if (!text) { errno=ENOENT; return NULL; }
+    MockStream *stream=calloc(1,sizeof *stream);
+    assert(stream);
+    stream->text=text;
+    return (FILE *)stream;
+}
+
+static int mock_fgetc(FILE *file) {
+    MockStream *stream=(MockStream *)file;
+    unsigned char ch=stream->text[stream->position];
+    if (ch) { ++stream->position; return ch; }
+    /* Newlib's feof macro reads the 16-bit flags at offset 16 directly. */
+    stream->newlib_file[16]=0x20;
+    return EOF;
+}
+
+static char *mock_fgets(char *line,int size,FILE *file) {
+    int used=0;
+    while (used+1<size) {
+        int ch=mock_fgetc(file);
+        if (ch==EOF) break;
+        line[used++]=(char)ch;
+        if (ch=='\n') break;
+    }
+    if (!used) return NULL;
+    line[used]=0;
+    return line;
+}
+
+static long mock_ftell(FILE *file) {return (long)((MockStream *)file)->position;}
+static int mock_fseek(FILE *file,long offset,int origin) {
+    MockStream *stream=(MockStream *)file;
+    assert(origin==SEEK_SET && offset>=0 && (size_t)offset<=strlen(stream->text));
+    stream->position=(size_t)offset;
+    stream->newlib_file[16]=0;
+    return 0;
+}
+static int mock_fclose(FILE *file) {free(file);return 0;}
+
+static int mock_lstat(const char *path,void *info) {
+    if (queue_fixture && (!strcmp(path,TEST_CATALOG) || !strcmp(path,TEST_SETTINGS))) {
+        /* Cheese's pinned devkitA64/newlib stat ABI puts st_mode at offset 4. */
+        const uint32_t mode=0100000;
+        memset(info,0,104);
+        memcpy((char *)info+4,&mode,sizeof mode);
+        return 0;
+    }
+    return no_file();
+}
+static int mock_mkdir(const char *path,mode_t mode) {
+    if (!queue_fixture) return mkdir(path,mode);
+    if (!strcmp(path,"sdmc:/iz2s/modules")) return 0;
+    static const char prefix[]="sdmc:/iz2s/modules/queue-";
+    if (!strncmp(path,prefix,sizeof prefix-1)) {
+        assert(install_attempts<4);
+        snprintf(attempted[install_attempts++],sizeof attempted[0],"%s",strrchr(path,'/')+1);
+    }
+    errno=ENOSPC;
+    return -1;
+}
 static uint32_t no_network(void) {return 1;}
 static int no_touch(void *state,size_t count) {(void)state;(void)count;return 0;}
 static uint32_t keyboard_create(void *config,int count) {(void)config;(void)count;++keyboard_open;return 0;}
@@ -57,7 +139,9 @@ static Sb4CFunction resolve(const char *name) {
     MAP("sha256ContextGetHash",mock_hash);
     MAP("__errno",get_errno);MAP("threadCreate",create);MAP("threadStart",start);
     MAP("threadWaitForExit",join);MAP("threadClose",close_thread);
-    MAP("lstat",no_file);MAP("stat",no_file);MAP("access",no_file);MAP("fopen",no_stream);
+    MAP("lstat",mock_lstat);MAP("stat",no_file);MAP("access",no_file);MAP("fopen",mock_fopen);
+    MAP("mkdir",mock_mkdir);MAP("fgetc",mock_fgetc);MAP("fgets",mock_fgets);
+    MAP("ftell",mock_ftell);MAP("fseek",mock_fseek);MAP("fclose",mock_fclose);
     MAP("swkbdCreate",keyboard_create);MAP("swkbdShow",keyboard_display);MAP("swkbdClose",keyboard_end);
     MAP("swkbdConfigMakePresetDefault",config_ignore);MAP("swkbdConfigSetGuideText",config_ignore);
     MAP("swkbdConfigSetInitialText",config_ignore);MAP("socketInitialize",borrowed_sockets);
@@ -80,6 +164,48 @@ static void sleep_ns(uint64_t n) {(void)n;}
 static void press(Entry entry,IzNativeApp *app,uint64_t key) {
     held=key;assert(!entry(app,IZ_NATIVE_FRAME));held=0;assert(!entry(app,IZ_NATIVE_FRAME));
 }
+static void complete_worker(Entry entry, IzNativeApp *app) {
+    assert(!completed);
+    worker(worker_arg);
+    completed=1;
+    assert(!entry(app,IZ_NATIVE_FRAME));
+}
+
+static void test_queue(Entry entry, IzNativeApp *app) {
+    enum { A=1u, B=1u<<1, X=1u<<2, Y=1u<<3, RIGHT=1u<<14, DOWN=1u<<15 };
+    queue_fixture=true;
+    assert(!entry(app,IZ_NATIVE_INIT));
+    complete_worker(entry,app); /* cached SD catalog */
+    complete_worker(entry,app); /* background verification */
+    press(entry,app,A);
+    press(entry,app,A);
+    int started=creates;
+    assert(!install_attempts && !completed);
+    press(entry,app,Y); /* minimize without cancelling */
+    for (unsigned i=0;i<3;++i) {
+        press(entry,app,B);
+        press(entry,app,RIGHT);
+        press(entry,app,A);
+        press(entry,app,A);
+        assert(creates==started && !completed && !install_attempts);
+    }
+    press(entry,app,A); /* reject a duplicate while queued */
+    press(entry,app,Y);
+    press(entry,app,DOWN);
+    press(entry,app,DOWN);
+    press(entry,app,X); /* remove queue-c before it starts */
+    complete_worker(entry,app);
+    assert(creates==started+1 && install_attempts==1 && !strcmp(attempted[0],"queue-a"));
+    complete_worker(entry,app);
+    assert(creates==started+2 && install_attempts==2 && !strcmp(attempted[1],"queue-b"));
+    complete_worker(entry,app);
+    assert(creates==started+2 && install_attempts==3 && !strcmp(attempted[2],"queue-d"));
+    assert(!entry(app,IZ_NATIVE_STOP));
+    assert(creates==joins && joins==closes);
+    queue_fixture=false;
+    puts("ARM64 download queue: minimize, duplicate prevention, FIFO, removal and continuation after failure PASS");
+}
+
 int main(int argc,char **argv) {
     assert(argc==3);
     size_t bytes; unsigned char *bin=read_file(argv[1],&bytes);
@@ -124,6 +250,7 @@ int main(int argc,char **argv) {
     worker(worker_arg);completed=1;assert(!entry(app,IZ_NATIVE_FRAME));
     assert(tls_open==startup_tls+1&&tls_close==tls_open&&dns_calls==startup_dns+1&&sockets_closed==0);
     assert(!entry(app,IZ_NATIVE_STOP));assert(creates==joins&&joins==closes);
+    test_queue(entry,app);
     for(size_t i=0x700000;i<app->controls_bytes;++i)assert(((unsigned char*)app->controls)[i]==0x5a);
     free(app->data);free(app->controls);
     assert(!munmap(code,code_bytes));
