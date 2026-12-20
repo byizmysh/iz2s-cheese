@@ -30,6 +30,8 @@ GitHub Releases provides the standalone NRO build for Switch 2 homebrew launcher
 
 Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro` and open **IZ2S Cheese** from the console's homebrew menu. By default, Cheese installs apps at `/switch/<id>/<id>.nro`.
 
+Cheese checks its official GitHub release on startup when it runs from the standard SD path. When an update is available, it appears under **Updates**. You can also check from **Settings → Check for Cheese updates**. To move from 0.9.6 or earlier to a `1.0-N` build, replace the NRO at its existing path once.
+
 Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs

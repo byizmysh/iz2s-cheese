@@ -359,6 +359,7 @@ typedef struct Session {
     unsigned active;
     bool touched, check_on_start, dirty;
     bool checking_catalog, checking_release, show_release;
+    bool startup_catalog_due, startup_release_due;
     Command pending;
     const unsigned char *art_records;
     unsigned art_count;
@@ -474,6 +475,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
             threadWaitForExit(&session->thread);
             threadClose(&session->thread);
             session->checking_catalog=false;
+            session->startup_catalog_due=atomic_load(&task->cancel);
             view->busy=false;
             if (session->pending!=NO_JOB) {
                 start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],session->pending);
@@ -488,6 +490,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         threadWaitForExit(&session->thread);
         threadClose(&session->thread);
         session->checking_release = false;
+        session->startup_release_due = !task->ok && atomic_load(&task->cancel);
         if (task->ok) {
             store->update = task->result->update;
             store->update_checked = true;
@@ -509,7 +512,10 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                        (task->command != BACKGROUND_CATALOGS || !atomic_load(&task->cancel));
         if (changed) session->active ^= 1u;
         store = &catalogs[session->active];
-        if (changed && task->command == CHECK_STORE_UPDATE) session->show_release = true;
+        if (changed && task->command == CHECK_STORE_UPDATE) {
+            session->show_release = true;
+            session->startup_release_due = false;
+        }
         if (changed && !app_action) reset_artwork(session);
         if (changed && app_action && task->command != UPDATE_STORE) {
             int slot = artwork_slot(&session->artwork, (unsigned)(task->app - task->current->apps));
@@ -547,20 +553,16 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                 task->command == UPDATE_STORE || task->command == CHECK_STORE_UPDATE ? "Cheese update" : "Catalog refresh");
         }
         if (task->command==CACHED_START) {
+            session->startup_release_due=store_can_check_automatically(store);
             if (session->check_on_start) {
                 session->check_on_start=false;
                 view->screen=SETTINGS;
                 start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],STARTUP_CHECK);
             } else if (store->count || !store_enabled_online_catalogs(&view->settings)) {
-                session->checking_catalog=start_task(task,&session->thread,view,store,
-                                                      &catalogs[session->active ^ 1u],BACKGROUND_CATALOGS);
+                session->startup_catalog_due=true;
             } else {
                 start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],OPEN_CATALOGS);
             }
-        } else if ((task->command==OPEN_CATALOGS || task->command==BACKGROUND_CATALOGS) &&
-                    store_can_check_automatically(store) && store_enabled_online_catalogs(&view->settings)) {
-            session->checking_release=start_task(task,&session->thread,view,store,
-                                                  &catalogs[session->active ^ 1u],AUTO_UPDATE_CHECK);
         }
         session->dirty = true;
     }
@@ -623,10 +625,19 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
     session->touched = touching;
     start_queued_install(session,store);
-    if (view->refresh_queued && !view->busy && !session->checking_release && !session->checking_catalog) {
-        view->refresh_queued = false;
-        start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],REFRESH);
-        session->dirty = true;
+    if (!view->busy && !session->checking_release && !session->checking_catalog) {
+        Store *next=&catalogs[session->active ^ 1u];
+        if (view->refresh_queued) {
+            view->refresh_queued = false;
+            start_task(task,&session->thread,view,store,next,REFRESH);
+            session->dirty = true;
+        } else if (session->startup_release_due) {
+            session->startup_release_due = false;
+            session->checking_release=start_task(task,&session->thread,view,store,next,AUTO_UPDATE_CHECK);
+        } else if (session->startup_catalog_due) {
+            session->startup_catalog_due = false;
+            session->checking_catalog=start_task(task,&session->thread,view,store,next,BACKGROUND_CATALOGS);
+        }
     }
     load_artwork(session, store);
     return true;

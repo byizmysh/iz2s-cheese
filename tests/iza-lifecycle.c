@@ -19,7 +19,7 @@ static void (*worker)(void *);
 static void *worker_arg;
 static char report[128];
 static uint64_t held;
-static bool queue_fixture;
+static bool queue_fixture, cheese_present;
 static unsigned install_attempts;
 static char attempted[4][48];
 static unsigned keyboard_open, keyboard_show, keyboard_close, tls_open, tls_close, sockets_closed, dns_calls;
@@ -95,7 +95,8 @@ static int mock_fseek(FILE *file,long offset,int origin) {
 static int mock_fclose(FILE *file) {free(file);return 0;}
 
 static int mock_lstat(const char *path,void *info) {
-    if (queue_fixture && (!strcmp(path,TEST_CATALOG) || !strcmp(path,TEST_SETTINGS))) {
+    if ((queue_fixture && (!strcmp(path,TEST_CATALOG) || !strcmp(path,TEST_SETTINGS))) ||
+        (cheese_present && !strcmp(path,"sdmc:/iz2s/modules/iz2s-cheese/launcher.iza"))) {
         /* Cheese's pinned devkitA64/newlib stat ABI puts st_mode at offset 4. */
         const uint32_t mode=0100000;
         memset(info,0,104);
@@ -212,6 +213,32 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     puts("ARM64 download queue: minimize, duplicate prevention, FIFO, removal and continuation after failure PASS");
 }
 
+static void test_startup_update(Entry entry, IzNativeApp *app) {
+    queue_fixture=true;
+    cheese_present=true;
+    int before=creates;
+    unsigned installs=install_attempts;
+    assert(!entry(app,IZ_NATIVE_INIT));
+    complete_worker(entry,app); /* Open the cached SD catalog and start checking Cheese. */
+    assert(creates==before+2);
+    press(entry,app,1u); /* Open the first app and start its install. */
+    press(entry,app,1u);
+    complete_worker(entry,app); /* The install takes priority over the update check. */
+    assert(creates==before+3);
+    complete_worker(entry,app); /* Retry the interrupted check after the job. */
+    assert(install_attempts==installs+1 && creates==before+4);
+    unsigned queries=dns_calls;
+    complete_worker(entry,app); /* Official release check reaches the network with SD-only sources. */
+    assert(dns_calls==queries+1 && creates==before+5);
+    complete_worker(entry,app); /* Catalog verification runs after the official check. */
+    assert(creates==before+5);
+    assert(!entry(app,IZ_NATIVE_STOP));
+    assert(creates==joins && joins==closes);
+    cheese_present=false;
+    queue_fixture=false;
+    puts("ARM64 startup update: SD catalog, queue priority and interrupted check retry PASS");
+}
+
 int main(int argc,char **argv) {
     assert(argc==3);
     size_t bytes; unsigned char *bin=read_file(argv[1],&bytes);
@@ -257,6 +284,7 @@ int main(int argc,char **argv) {
     assert(tls_open==startup_tls+1&&tls_close==tls_open&&dns_calls==startup_dns+1&&sockets_closed==0);
     assert(!entry(app,IZ_NATIVE_STOP));assert(creates==joins&&joins==closes);
     test_queue(entry,app);
+    test_startup_update(entry,app);
     for(size_t i=0x700000;i<app->controls_bytes;++i)assert(((unsigned char*)app->controls)[i]==0x5a);
     free(app->data);free(app->controls);
     assert(!munmap(code,code_bytes));
