@@ -1,13 +1,12 @@
 /* Included by store.c to share its SD transaction, receipt and checksum routines. */
 typedef struct {
     char name[257], digest[65];
-    bool keep;
 } Resource;
 typedef struct { Resource *rows; unsigned count, capacity; } Resources;
 typedef struct {
     const char *live, *launcher, *old_launcher;
     FILE *plan;
-    unsigned changes;
+    unsigned changes, preserved;
     Resources before, after;
     const PackageFile *executable;
     Progress progress;
@@ -35,7 +34,7 @@ static bool resource_add(Resources *list, const char *name, const char *digest) 
         list->rows=rows; list->capacity=cap;
     }
     Resource *row=&list->rows[list->count++];
-    strcpy(row->name,name); strcpy(row->digest,digest); row->keep=true;
+    strcpy(row->name,name); strcpy(row->digest,digest);
     return true;
 }
 
@@ -46,7 +45,7 @@ static bool resource_manifest(const char *name, const char *launcher, Resources 
     if (writing) {
         for (unsigned i=0;ok && i<resources->count;++i) {
             const Resource *r=&resources->rows[i];
-            if (r->keep) ok=fprintf(f,"%s\t%s\n",r->digest,r->name)>0;
+            ok=fprintf(f,"%s\t%s\n",r->digest,r->name)>0;
         }
         ok=ok && flush(f);
     } else {
@@ -209,7 +208,7 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
         char launcher[STORE_PATH];
         return path(launcher,"%s/.izstore-zip.launcher",b->live) && rename(scratch,launcher)==0;
     }
-    bool own=true, replace=true;
+    bool replace=true;
     const char *owned_digest=digest;
     struct stat st;
     if (lstat(dest,&st)==0) {
@@ -218,18 +217,17 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
         char current[65]={0};
         if ((uint64_t)st.st_size<=RELEASE_MAX_FILE_BYTES &&
             !resource_hash(dest,(uint64_t)st.st_size,current,b->progress)) return false;
-        if (!old && strcmp(current,digest)) {
-            snprintf(out,STORE_MESSAGE,"A separate file already exists: %.105s",entry->name);
-            return false;
+        /* Existing resources from manual installs remain outside our receipt. */
+        if (!old) {
+            if (strcmp(current,digest)) ++b->preserved;
+            return erase_regular(scratch);
         }
-        own=old!=NULL;
-        bool edited=old && strcmp(current,old->digest);
-        replace=old && !edited && strcmp(current,digest);
+        bool edited=strcmp(current,old->digest)!=0;
+        replace=!edited && strcmp(current,digest);
         if (edited) owned_digest=old->digest;
     } else if (errno!=ENOENT) return false;
     /* The receipt owns the last installed digest, even after a local edit. */
     if (!resource_add(&b->after,entry->name,owned_digest)) return message(out,"Could not track the ZIP resources in memory.");
-    b->after.rows[b->after.count-1].keep=own;
     return replace ? queue_change(b,entry->name,scratch) : erase_regular(scratch);
 }
 
@@ -339,8 +337,11 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
     if (remove) snprintf(out,STORE_MESSAGE,"Removed. Saved data is still on SD.");
     else {
         InstallState change=previous->count ? compare_builds(previous,p) : NOT_INSTALLED;
-        snprintf(out,STORE_MESSAGE,"%s %s",change==UPDATE_AVAILABLE ? "Updated to" :
-                 change==INSTALLED ? "Restored" : "Installed",p->version);
+        const char *action=change==UPDATE_AVAILABLE ? "Updated to" : change==INSTALLED ? "Restored" : "Installed";
+        if (b.preserved)
+            snprintf(out,STORE_MESSAGE,"%s %s. Kept %u existing %s.",action,p->version,b.preserved,
+                     b.preserved==1 ? "file" : "files");
+        else snprintf(out,STORE_MESSAGE,"%s %s",action,p->version);
     }
     return true;
 }

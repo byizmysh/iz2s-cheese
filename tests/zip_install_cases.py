@@ -116,9 +116,10 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         run('raw-install', 'demo', code=1)
         assert (live / 'res/help.txt').read_bytes() == b'new help' and active.read_bytes() == nro
         clean()
-    wrap({'save.dat': b'incoming'})
+    wrap({'save.dat': b'incoming', 'res/help.txt': b'new help',
+          'prefs.cfg': b'new default', 'new.dat': b'new'})
     fetch(zip_rows('3'))
-    assert 'already exists' in run('raw-install', 'demo', code=1)
+    assert 'Kept 1 existing file.' in run('install', 'demo')
     assert save.read_bytes() == b'user save'
     wrap({'res/help.txt': b'changed'})
     good = zip_rows('3')
@@ -246,9 +247,11 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert config.read_bytes()==b'edited' and not (live/'.izstore-launch-path').exists()
     run('remove','demo')
     fetch(multi('12',b'again'))
-    # A separately owned edited file must block a fresh installation.
-    run('raw-install','demo',code=1)
-    assert config.read_bytes()==b'edited'
+    # A prior manual copy of a resource can coexist with the new installation.
+    assert 'Kept 1 existing file.' in run('install','demo')
+    assert config.read_bytes()==b'edited' and resource.read_bytes()==b'again'
+    run('remove','demo')
+    assert config.read_bytes()==b'edited' and not resource.exists()
     config.unlink()
     fetch(multi('12',b'again'))
     run('install','demo')
@@ -333,7 +336,9 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     if external:
         archive.write_bytes(Path(external).read_bytes())
         with ZipFile(archive) as z:
-            member, = [name for name in z.namelist() if name.lower().endswith('.nro')]
+            member = os.environ.get('IZ_STORE_TEST_REAL_MEMBER')
+            if not member:
+                member, = [name for name in z.namelist() if name.lower().endswith('.nro')]
             executable = z.read(member)
         rows = zip_rows('6',executable).split('github\t',1)[0]
         payload = settings_dir / 'payloads' / 'demo' / sha(executable)
@@ -341,11 +346,19 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         (payload / 'package.zip').write_bytes(archive.read_bytes())
         local.write_text('IZSTORE4\n' + rows)
         settings.write_text('IZCATALOGS3\nsd-on\n')
-        run('install','demo')
+        existing_name = os.environ.get('IZ_STORE_TEST_REAL_EXISTING')
+        existing = sd / existing_name if existing_name else None
+        if existing:
+            existing.parent.mkdir(parents=True,exist_ok=True)
+            existing.write_bytes(b'pre-existing resource')
+        result = run('install','demo')
         parts=Path(member).parts
         expected=sd.joinpath(*parts[parts.index('switch'):]) if 'switch' in parts else active
         assert expected.read_bytes() == executable
         run('remove','demo')
+        if existing:
+            assert 'Kept 1 existing file.' in result
+            assert existing.read_bytes() == b'pre-existing resource'
         local.unlink()
 
     if standalone and os.environ.get('IZ_STORE_TEST_LARGE_ZIP'):
