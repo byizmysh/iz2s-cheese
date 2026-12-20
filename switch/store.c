@@ -1962,7 +1962,7 @@ typedef struct {
 static bool stage_write(void *context, const void *bytes, size_t count) {
     DownloadStage *transfer = context;
     if (cancelled(transfer->progress) || count > transfer->remaining) return false;
-    if (fwrite(bytes, 1, count, transfer->output) != count) {
+    if (transfer->output && fwrite(bytes, 1, count, transfer->output) != count) {
         transfer->write_failed = true;
         return false;
     }

@@ -186,14 +186,30 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
     if (!bundle_target(b->live,entry->name,dest,true) ||
         !path(scratch,"%s/.izstore-member.tmp",b->live)) return message(out,"Could not create ZIP resource folders.");
     if (entry->directory) return folder(dest) || message(out,"Conflicting directory in ZIP.");
-    FILE *f=open_new(scratch);
-    if (!f) return message(out,"Could not create a temporary ZIP file on SD.");
+    struct stat st;
+    bool present=!entry->launcher && lstat(dest,&st)==0;
+    if (!entry->launcher && !present && errno!=ENOENT)
+        return message(out,"Could not inspect an existing ZIP resource on SD.");
+    Resource *old=present ? resource_find(&b->before,entry->name) : NULL;
+    char current[65]={0};
+    if (present) {
+        if (!S_ISREG(st.st_mode)) return message(out,"ZIP file conflicts with a directory or link.");
+        uint64_t size=(uint64_t)st.st_size;
+        if ((old || size==entry->bytes) && size<=RELEASE_MAX_FILE_BYTES &&
+            !resource_hash(dest,size,current,b->progress))
+            return message(out,"Could not verify an existing ZIP resource on SD.");
+    }
+    bool edited=old && strcmp(current,old->digest);
+    bool preserved=present && (!old || edited);
+    /* Verify every member while avoiding SD writes for files that stay in place. */
+    FILE *f=preserved ? NULL : open_new(scratch);
+    if (!preserved && !f) return message(out,"Could not create a temporary ZIP file on SD.");
     DownloadStage transfer = {.output=f,.remaining=entry->bytes};
     bool hashing = hash_open(&transfer.hash);
     bool ok = hashing && zip_extract(reader,entry,stage_write,&transfer);
     if (hashing && !hash_hex(&transfer.hash,digest)) ok=false;
-    if (ok) ok=flush(f);
-    if (fclose(f)) ok=false;
+    if (ok && f) ok=flush(f);
+    if (f && fclose(f)) ok=false;
     if (!ok) {
         if (cancelled(b->progress)) return message(out,"Installation cancelled.");
         if (transfer.write_failed) return message(out,"Could not write the extracted file to SD. Check free space.");
@@ -208,27 +224,15 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
         char launcher[STORE_PATH];
         return path(launcher,"%s/.izstore-zip.launcher",b->live) && rename(scratch,launcher)==0;
     }
-    bool replace=true;
-    const char *owned_digest=digest;
-    struct stat st;
-    if (lstat(dest,&st)==0) {
-        if (!S_ISREG(st.st_mode)) return message(out,"ZIP file conflicts with a directory or link.");
-        Resource *old=resource_find(&b->before,entry->name);
-        char current[65]={0};
-        if ((uint64_t)st.st_size<=RELEASE_MAX_FILE_BYTES &&
-            !resource_hash(dest,(uint64_t)st.st_size,current,b->progress)) return false;
-        /* Existing resources from manual installs remain outside our receipt. */
-        if (!old) {
-            if (strcmp(current,digest)) ++b->preserved;
-            return erase_regular(scratch);
-        }
-        bool edited=strcmp(current,old->digest)!=0;
-        replace=!edited && strcmp(current,digest);
-        if (edited) owned_digest=old->digest;
-    } else if (errno!=ENOENT) return false;
+    if (present && !old) {
+        if (strcmp(current,digest)) ++b->preserved;
+        return true;
+    }
     /* The receipt owns the last installed digest, even after a local edit. */
-    if (!resource_add(&b->after,entry->name,owned_digest)) return message(out,"Could not track the ZIP resources in memory.");
-    return replace ? queue_change(b,entry->name,scratch) : erase_regular(scratch);
+    if (!resource_add(&b->after,entry->name,edited ? old->digest : digest))
+        return message(out,"Could not track the ZIP resources in memory.");
+    if (edited) return true;
+    return !present || strcmp(current,digest) ? queue_change(b,entry->name,scratch) : erase_regular(scratch);
 }
 
 static bool remove_obsolete(Bundle *b) {
