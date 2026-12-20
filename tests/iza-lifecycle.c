@@ -172,7 +172,7 @@ static void complete_worker(Entry entry, IzNativeApp *app) {
 }
 
 static void test_queue(Entry entry, IzNativeApp *app) {
-    enum { A=1u, B=1u<<1, X=1u<<2, Y=1u<<3, RIGHT=1u<<14, DOWN=1u<<15 };
+    enum { A=1u, B=1u<<1, X=1u<<2, Y=1u<<3, PLUS=1u<<10, RIGHT=1u<<14, DOWN=1u<<15 };
     queue_fixture=true;
     assert(!entry(app,IZ_NATIVE_INIT));
     complete_worker(entry,app); /* cached SD catalog */
@@ -181,7 +181,7 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     press(entry,app,A);
     int started=creates;
     assert(!install_attempts && !completed);
-    press(entry,app,Y); /* minimize without cancelling */
+    press(entry,app,PLUS); /* minimize without cancelling */
     for (unsigned i=0;i<3;++i) {
         press(entry,app,B);
         press(entry,app,RIGHT);
@@ -190,7 +190,11 @@ static void test_queue(Entry entry, IzNativeApp *app) {
         assert(creates==started && !completed && !install_attempts);
     }
     press(entry,app,A); /* reject a duplicate while queued */
+    press(entry,app,B);
+    press(entry,app,Y); /* defer the catalog check until the last install */
     press(entry,app,Y);
+    assert(creates==started && !install_attempts);
+    press(entry,app,PLUS);
     press(entry,app,DOWN);
     press(entry,app,DOWN);
     press(entry,app,X); /* remove queue-c before it starts */
@@ -199,7 +203,9 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     complete_worker(entry,app);
     assert(creates==started+2 && install_attempts==2 && !strcmp(attempted[1],"queue-b"));
     complete_worker(entry,app);
-    assert(creates==started+2 && install_attempts==3 && !strcmp(attempted[2],"queue-d"));
+    assert(creates==started+3 && install_attempts==3 && !strcmp(attempted[2],"queue-d"));
+    complete_worker(entry,app);
+    assert(creates==started+3 && install_attempts==3);
     assert(!entry(app,IZ_NATIVE_STOP));
     assert(creates==joins && joins==closes);
     queue_fixture=false;

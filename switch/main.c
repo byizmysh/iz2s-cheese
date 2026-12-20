@@ -607,6 +607,10 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         command == REMOVE_CATALOG || command == ENABLE_COMMUNITY ||
         command == ONLY_CATALOG || command == APPLY_CATALOGS)
         command = configure_catalog(view, command) ? LOAD_CATALOG : NO_JOB;
+    if (command == REFRESH && (install_queue_active(&view->downloads)>=0 || install_queue_waiting(&view->downloads))) {
+        view->refresh_queued = true;
+        command = NO_JOB;
+    }
     if (command != NO_JOB && !view->busy && !install_queue_waiting(&view->downloads)) {
         if (session->checking_release || session->checking_catalog) {
             session->pending = command;
@@ -619,6 +623,11 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
     session->touched = touching;
     start_queued_install(session,store);
+    if (view->refresh_queued && !view->busy && !session->checking_release && !session->checking_catalog) {
+        view->refresh_queued = false;
+        start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],REFRESH);
+        session->dirty = true;
+    }
     load_artwork(session, store);
     return true;
 }

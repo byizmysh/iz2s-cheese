@@ -632,7 +632,7 @@ static void settings(Canvas *canvas, const Store *store, const View *view) {
     label(canvas,CARD_X,34,850,LARGE,ink,"Settings");
     rectangle(canvas,CARD_X,97,SETTINGS_W,1,edge);
     static const char titles[SETTINGS_COUNT][28] = {
-        "Catalogs", "Refresh catalogs", "Test GitHub connection", "Check for Cheese updates", "About"
+        "Catalogs", "Check for app updates", "Test GitHub connection", "Check for Cheese updates", "About"
     };
     const App *self = store_self_entry(store);
     const char *update_status = !store->update_checked ? "Check the latest official release" :
@@ -1029,7 +1029,7 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         char percent[16];
         snprintf(percent,sizeof percent,"%u%%",view->percent);
         label(&canvas,1068,612,65,SMALL,muted,percent);
-        label(&canvas,1142,612,80,SMALL,accent,"Y Open");
+        label(&canvas,1142,612,80,SMALL,accent,queue_engaged(view)?"+ Open":"Y Open");
     }
     if (!view->busy && view->message[0] && view->screen != SETTINGS_RESULT) {
         if (view->failure)
@@ -1047,8 +1047,10 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             footer_key(&canvas,27,"L / R","Categories",false);
             footer_key(&canvas,264,"ZL",compact?"Expand":"Compact",false);
         }
-        if (store->count || view->busy) footer_key(&canvas,490,"Y",view->busy?"Download":"Refresh",false);
-        if (view->downloads.count && !view->busy) footer_key(&canvas,622,"+","Downloads",false);
+        if (!view->busy || queue_engaged(view)) {
+            footer_key(&canvas,451,"Y",view->refresh_queued?"Check queued":"Check updates",false);
+            footer_key(&canvas,622,"+","Downloads",false);
+        } else footer_key(&canvas,451,"Y","Download",false);
         if (view->count) footer_key(&canvas,773,"A","Details",true);
         if (!queue_engaged(view)) footer_key(&canvas,916,"-","Settings",false);
         footer_key(&canvas,1071,"B",view->busy?"Download":view->search[0]?"Clear search":"Exit",false);
@@ -1066,12 +1068,15 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         }
         footer_key(&canvas,1071,"B",view->catalogs_dirty ? "Apply" : "Back",false);
     } else if (view->screen == SETTINGS) {
-        if (view->busy) footer_key(&canvas,824,"Y","Download",true);
+        if (queue_engaged(view)) footer_key(&canvas,824,"+","Downloads",false);
+        else if (view->busy) footer_key(&canvas,824,"Y","Download",true);
         else footer_key(&canvas,824,"A","Select",true);
         footer_key(&canvas,1071,"B","Back",false);
     } else {
-        if (view->busy) footer_key(&canvas,824,"Y","Download",true);
+        if (queue_engaged(view)) footer_key(&canvas,824,"+","Downloads",false);
+        else if (view->busy) footer_key(&canvas,824,"Y","Download",true);
         else if (view->screen == DETAILS && app) {
+            footer_key(&canvas,405,"+","Downloads",false);
             char url[RELEASE_URL_MAX];
             store_repository(&app->package,url);
             if (url[0]) footer_key(&canvas,824,"R","Repository",false);
@@ -1235,13 +1240,13 @@ static Command downloads_input(View *view, unsigned buttons) {
 Command view_input(View *view, const Store *store, unsigned buttons) {
     if (view->screen==DOWNLOADS) return downloads_input(view,buttons);
     if (queue_engaged(view)) {
-        if ((buttons & (BTN_PLUS | BTN_Y)) ||
+        if ((buttons & BTN_PLUS) ||
             ((buttons & BTN_B) && view->screen==CATALOG && !view->search[0])) {
             view_open_downloads(view);
             return NO_JOB;
         }
         buttons &= ~(BTN_X | BTN_MINUS);
-    } else if (!view->busy && view->screen==CATALOG && view->downloads.count && (buttons & BTN_PLUS)) {
+    } else if (!view->busy && (view->screen==CATALOG || view->screen==DETAILS) && (buttons & BTN_PLUS)) {
         view_open_downloads(view);
         return NO_JOB;
     } else if (view->busy) {
@@ -1394,7 +1399,8 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         return NO_JOB;
     }
     if (queue_engaged(view)) {
-        if (hit(x,y,CARD_X,608,952,39)) {
+        if (hit(x,y,CARD_X,608,952,39) ||
+            (view->screen!=CATALOG && hit(x,y,818,654,195,66))) {
             view_open_downloads(view);
             return NO_JOB;
         }
@@ -1454,6 +1460,7 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         return NO_JOB;
     }
     if (view->screen == DETAILS) {
+        if (!view->busy && hit(x,y,400,654,175,66)) return view_input(view,store,BTN_PLUS);
         const App *app = &store->apps[view->visible[view->cursor]];
         if (hit(x,y,530,333,670,66)) return view_input(view,store,BTN_R);
         if (hit(x,y,575,654,223,66) || hit(x,y,530,513,670,32))
@@ -1487,9 +1494,9 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         view->cursor = 0;
         view_filter(view,store);
     }
-    if (!view->busy && view->downloads.count && hit(x,y,617,654,150,66))
+    if ((!view->busy || queue_engaged(view)) && hit(x,y,617,654,150,66))
         return view_input(view,store,BTN_PLUS);
-    if ((store->count || view->busy) && hit(x,y,479,654,138,66)) return view_input(view,store,BTN_Y);
+    if (hit(x,y,445,654,172,66)) return view_input(view,store,BTN_Y);
     unsigned start = view->cursor / PAGE_SIZE * PAGE_SIZE;
     int page_y = view->busy && view->minimized ? 576 : PAGE_Y;
     int page_height = view->busy && view->minimized ? 30 : PAGE_BUTTON_H;

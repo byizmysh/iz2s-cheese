@@ -90,7 +90,7 @@ typedef struct {
     size_t visible_capacity;
     bool busy, failure, compact, inside_iz2s, cancellable, minimized;
     bool update_result, installing_zip, local_zip;
-    bool update_from_details, catalogs_dirty;
+    bool update_from_details, catalogs_dirty, refresh_queued;
     unsigned search_origin_filter, search_origin_cursor;
     char search_origin_id[sizeof ((Package *)0)->id];
     char search[SEARCH_BYTES];

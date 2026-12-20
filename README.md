@@ -42,7 +42,7 @@ Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X**
 
 Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Open community catalog**. Other GitHub repository URLs use `main/catalog/catalog.tsv`. A link to a specific TSV selects that file. When upgrading, Cheese switches the enabled community catalog to IZSTORE4 after the first successful download. If the device is offline, it can still show the previous cache. Other saved catalog addresses and enabled states carry over. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
 
-Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Refresh** to reload the list and keep the selected app in focus. Each URL has its own offline cache. Cheese opens it first and checks for updates in the background. When two sources list the same build type from the same repository, Cheese prefers the newer numbered version. Open the app and press **Y → Switch source** to choose another listed source for this session.
+Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Check updates** in the catalog to check for app updates and keep the selected app in focus. If a download is in progress, the check runs after all queued installs finish. Each URL has its own offline cache. Cheese opens it first and checks for updates in the background. When two sources list the same build type from the same repository, Cheese prefers the newer numbered version. Open the app and press **Y → Switch source** to choose another listed source for this session.
 
 The NRO release shows one card for each app with a compatible NRO or ZIP build.
 
@@ -52,7 +52,7 @@ Open an app and choose **Install** to download and install it. **Updates** shows
 
 ## Queue downloads
 
-Choose **Install**, **Update**, or **Repair** to start a job. Press **Y** to minimize Downloads, then open another app and choose **Add to queue**. Cheese downloads and installs each app in order. Open Downloads with **Y** while a job is running or **+** from the catalog to see recent results. Select a row and press **X** to remove a waiting job or cancel the current download.
+Choose **Install**, **Update**, or **Repair** to start a job. Press **B** or **+** to minimize Downloads, then open another app and choose **Add to queue**. Cheese downloads and installs each app in order. Press **+** while browsing to open Downloads and see recent results. Select a row and press **X** to remove a waiting job or cancel the current download.
 
 ## Publish your own catalog
 
