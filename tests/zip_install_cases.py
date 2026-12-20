@@ -279,21 +279,25 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert not active.exists() and not run('installed') and save.exists()
     clean()
 
-    # A flat executable can own the matching data directory, but not other apps.
+    # A flat executable can use its matching directory and adjacent data/.
     member='Switch/player.nro'
     flat=sd/'switch/player.nro'
+    flat_map=sd/'switch/data/maps/Map With Spaces.map'
     with ZipFile(archive,'w') as z:
         z.writestr(member,nro)
         z.writestr('Switch/player/data/file',b'player')
+        z.writestr('Switch/data/maps/Map With Spaces.map',b'map')
         z.writestr('INSTALL.txt',b'notes')
         z.writestr('prepare-verified-copy.py',b'PC helper')
     fetch(zip_rows('13'))
     run('install','demo')
     assert flat.read_bytes()==nro and (sd/'switch/player/data/file').read_bytes()==b'player'
+    assert flat_map.read_bytes()==b'map'
     assert not (sd/'INSTALL.txt').exists()
     assert not (sd/'prepare-verified-copy.py').exists()
     run('remove','demo')
     assert not flat.exists() and not (sd/'switch/player/data/file').exists()
+    assert not flat_map.exists()
 
     # Simulate a 0.9.x receipt. A switch/ path used to install beside the
     # receipt. An unchanged build stays installed and remains removable.

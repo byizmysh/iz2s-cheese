@@ -161,6 +161,8 @@ static bool data_allowed(const Package *p, const char *name) {
     const char *leaf=slash+1, *ext=strrchr(leaf,'.');
     if (!ext) return false;
     if (slash>first && !strncasecmp(member,name,(size_t)(slash-member)+1)) return true;
+    /* A flat NRO may ship with a data/ directory beside it. */
+    if (slash==first-1 && below(name,"switch/data")) return true;
     const char *data=!strncasecmp(name,"switch/",7) ? name+7 : name;
     size_t n=strcspn(data,"/");
     if (!n || !data[n]) return false;

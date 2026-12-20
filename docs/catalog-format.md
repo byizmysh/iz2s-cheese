@@ -50,7 +50,7 @@ Keep the existing `file`, `zip` and `github` rows. Cheese 0.9.5 uses the exact N
 | NRO path in the ZIP | What Cheese installs |
 | --- | --- |
 | `nx2/switch/sphaira/sphaira.nro` | Selects the `nx2` subtree, strips that prefix and installs `/switch/sphaira/sphaira.nro`. |
-| `switch/kodi.nro` | Keeps the flat executable and installs its data under `/switch/kodi/`. |
+| `switch/kodi.nro` | Keeps the flat executable and recognizes `/switch/kodi/` and an adjacent `/switch/data/` folder. |
 | `switch/retroarch/retroarch_switch.nro` | Preserves the executable name and installs matching resources under `/retroarch/`. |
 
 Both editions recognize the app folder and data folders named after the app ID, the first app folder under `switch/` or the NRO filename without its extension. These data folders may be at the SD root or under `switch/`. Loose files beside `switch/`, such as PC setup helpers and instructions, are skipped. Cheese rejects files in unrelated folders, protected paths, links, traversal and conflicting files. Archives without a `switch/` component retain app-local extraction.
