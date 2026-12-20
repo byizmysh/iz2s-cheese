@@ -15,12 +15,12 @@ module = Path(__file__).resolve().parent
 output = Path(sys.argv[1])
 check_iza, check_nro = (value == '1' for value in sys.argv[2:])
 descriptor = json.loads((module / 'module.json').read_text())
-build_version = descriptor['version']
+build_version = descriptor['moduleVersion']
 version_label = f'Version {build_version}'.encode()
 
 if check_iza:
     manifest = json.loads((module / 'switch/iza/app.json').read_text())
-    assert manifest['version'] == build_version == descriptor['moduleVersion']
+    assert manifest['version'] == build_version
     iza = (output / 'iz2s-cheese.iza').read_bytes()
     assert iza.startswith(b'IZSDAPP1')
     version, header_size, size, flags = struct.unpack_from('<4I', iza, 8)

@@ -25,7 +25,8 @@ if [ "$build_iza" = 1 ] && [ ! -f "$platform_dir/core/archive.cjs" ]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-version=$(node -p 'require(process.argv[1]).version' "$module_dir/module.json")
+# The platform descriptor uses X.Y.Z. The app uses its public build number.
+version=$(node -p 'require(process.argv[1]).moduleVersion' "$module_dir/module.json")
 
 mkdir -p "$work/romfs" "$output"
 python3 -B "$module_dir/assets.py" "$font_dir" "$work/romfs" "$work/icon.jpg"
