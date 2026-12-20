@@ -782,7 +782,10 @@ static const char *store_running_version(void) {
 static bool stable_version(const char *value, unsigned parts[3]) {
     for (unsigned i = 0; i < 3; ++i) {
         size_t digits = strspn(value, "0123456789");
-        if (!digits || digits > 4 || value[digits] != (i == 2 ? '\0' : '.')) return false;
+        if (!digits || digits > 4) return false;
+        char separator = value[digits];
+        /* Official tags use either X.Y.Z or the numbered X.Y-Z form. */
+        if (separator != (i == 2 ? '\0' : '.') && !(i == 1 && separator == '-')) return false;
         parts[i] = (unsigned)strtoul(value, NULL, 10);
         value += digits + (i < 2);
     }

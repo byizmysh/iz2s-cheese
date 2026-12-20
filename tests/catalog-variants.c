@@ -29,17 +29,19 @@ int main(int argc,char **argv) {
         printf("%s\n%s\n",settings.sources[0].url,settings.sd_enabled?"sd":"online");return 0;
     }
     if(!store_load(&store,argv[2],message)) {puts(message);return 1;}
+    const char *running = argc == 4 ? argv[3] : "0.8.2";
 #ifdef IZ_STORE_STANDALONE
     PackageKind kind=PACKAGE_NRO;const char *format="nro";
-    store_set_running_nro("sdmc:/switch/iz2s-cheese/iz2s-cheese.nro","0.8.2");
+    store_set_running_nro("sdmc:/switch/iz2s-cheese/iz2s-cheese.nro",running);
 #else
     PackageKind kind=PACKAGE_IZM;const char *format="iza";
-    store_set_running_iza("0.8.2");
+    store_set_running_iza(running);
 #endif
     if(!strcmp(argv[1],"update")) {
         if(!store_check_update(&store,NULL,message)) {puts(message);store_clear(&store);return 1;}
         const App *app=store_self_entry(&store);assert(app&&app==&store.update&&app->package.kind==kind);
         printf("%s\t%s\t%u\t%s\n",format,app->package.version,app->package.count,app->package.release_url);
+        puts(message);
         View view={.screen=SETTINGS,.settings_row=SETTINGS_CHEESE_UPDATE};
         assert(view_input(&view,&store,BTN_A)==CHECK_STORE_UPDATE);
         view.screen=SETTINGS_RESULT;view.update_result=true;
