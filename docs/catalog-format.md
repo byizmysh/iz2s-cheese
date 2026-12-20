@@ -83,6 +83,14 @@ To update an entry, edit the version, release URL, byte count, and SHA-256 in th
 
 `artwork.bin` is optional. New packs use `IZART2\n` followed by an unsigned 32-bit little-endian image count. Each record contains a 48-byte NUL-padded app ID followed by 96 × 96 RGBA pixels in row order. Use the same IDs as in the TSV. Existing `IZART1\n` packs with their unsigned one-byte image count remain supported. Counts and file lengths are validated before reading images. Thumbnails are loaded on demand into a bounded cache; a larger catalog does not allocate every image in memory.
 
+To extract the embedded icons from NROs, run [build-artwork.py](../tools/build-artwork.py) with Python 3 and Pillow. Use the app IDs from the catalog and pass one `ID=path` argument for each icon.
+
+```sh
+python3 tools/build-artwork.py artwork.bin sd-bench=sdbench.nro 'my-app=My App.nro'
+```
+
+Add `--legacy` for older clients that require `IZART1`. That format supports at most 255 icons. Publish the resulting `artwork.bin` next to the IZSTORE4 TSV.
+
 <details>
 <summary>Offline IZA packages</summary>
 

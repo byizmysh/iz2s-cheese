@@ -431,6 +431,18 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         nro[16:20] = b'NRO0'
         struct.pack_into('<I', nro, 24, 32)
         struct.pack_into('<4sIQQ', nro, 32, b'ASET', 0, 56, len(image))
+        artwork_nro = work / 'image with spaces.nro'
+        artwork_nro.write_bytes(nro + image)
+        generated = work / 'generated-artwork.bin'
+        generator = [sys.executable, module / 'tools/build-artwork.py', generated, f'{local_id}={artwork_nro}']
+        for extra, header in (([], b'IZART2\n\x01\x00\x00\x00'), (['--legacy'], b'IZART1\n\x01')):
+            subprocess.run([*generator, *extra], check=True)
+            packed = generated.read_bytes()
+            assert packed.startswith(header + local_id.encode().ljust(48, b'\x00'))
+            assert len(packed) == len(header) + 48 + 96 * 96 * 4 and packed[-1] == 255
+        rejected = subprocess.run([*generator, generator[-1]], capture_output=True, text=True)
+        assert rejected.returncode == 2 and 'duplicate app ID' in rejected.stderr
+        assert generated.read_bytes() == packed
         for id in (local_id, 'not-in-catalog'):
             binary_path = install_root / id / (id+'.nro' if standalone else 'launcher.nro')
             binary_path.parent.mkdir()
