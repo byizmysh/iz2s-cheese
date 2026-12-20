@@ -192,6 +192,7 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
             z.writestr('nx2/switch/player/local.dat',content)
             z.writestr('nx2/player/settings.cfg',content)
             z.writestr('nx2/player/assets/theme',content)
+            z.writestr('nx2/prepare-verified-copy.py',b'PC helper')
             if extra:
                 z.writestr('nx2/'+extra,b'blocked')
         return zip_rows(version)
@@ -213,6 +214,7 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     run('install','demo')
     assert target.read_bytes()==nro and not named.exists() and not (named.parent/'res/side.dat').exists()
     assert resource.read_bytes()==b'old'
+    assert not (sd/'prepare-verified-copy.py').exists()
     config.write_bytes(b'edited')
     fetch(multi('10',b'new','player/.izstore-launch-path'))
     run('raw-install','demo',code=1)
@@ -284,10 +286,12 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         z.writestr(member,nro)
         z.writestr('Switch/player/data/file',b'player')
         z.writestr('INSTALL.txt',b'notes')
+        z.writestr('prepare-verified-copy.py',b'PC helper')
     fetch(zip_rows('13'))
     run('install','demo')
     assert flat.read_bytes()==nro and (sd/'switch/player/data/file').read_bytes()==b'player'
     assert not (sd/'INSTALL.txt').exists()
+    assert not (sd/'prepare-verified-copy.py').exists()
     run('remove','demo')
     assert not flat.exists() and not (sd/'switch/player/data/file').exists()
 

@@ -53,7 +53,7 @@ Keep the existing `file`, `zip` and `github` rows. Cheese 0.9.5 uses the exact N
 | `switch/kodi.nro` | Keeps the flat executable and installs its data under `/switch/kodi/`. |
 | `switch/retroarch/retroarch_switch.nro` | Preserves the executable name and installs matching resources under `/retroarch/`. |
 
-Both editions recognize the app folder and data folders named after the app ID, the first app folder under `switch/` or the NRO filename without its extension. These data folders may be at the SD root or under `switch/`. Cheese skips common root documentation and rejects unrelated files, protected paths, links, traversal and conflicting files. Archives without a `switch/` component retain app-local extraction.
+Both editions recognize the app folder and data folders named after the app ID, the first app folder under `switch/` or the NRO filename without its extension. These data folders may be at the SD root or under `switch/`. Loose files beside `switch/`, such as PC setup helpers and instructions, are skipped. Cheese rejects files in unrelated folders, protected paths, links, traversal and conflicting files. Archives without a `switch/` component retain app-local extraction.
 
 Cheese reads older installation receipts. When updating a ZIP installed by an earlier release with the same member path, Cheese keeps the old installation folder if the payload still fits there. A package that needs additional directories can move to its SD layout. User-created files and edited resources remain in their original locations. Older clients can read the same ZIP records but may be unable to install multi-folder archives.
 

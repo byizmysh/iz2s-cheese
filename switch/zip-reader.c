@@ -242,8 +242,9 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
         const char *relative = name+prefix;
         if (!strncmp(relative,"__MACOSX/",9) || !strcmp(relative,"__MACOSX") || !strcmp(relative,".DS_Store")) continue;
         if (sd && stat.m_is_directory && !data_allowed(p,relative)) continue;
-        if (sd && (!strchr(relative,'/') &&
-            (omit_document(relative) || !strcasecmp(relative,"INSTALL.txt") || !strcasecmp(relative,"SHA256SUMS")))) continue;
+        /* SD-layout packages may include PC tools and instructions beside
+         * switch/. Only members inside the app's SD directories are installed. */
+        if (sd && !strchr(relative,'/')) continue;
         bool main = !strcmp(name,p->zip_member);
         if (main) {
             if (stat.m_is_directory || stat.m_uncomp_size != p->files[0].bytes)
