@@ -61,7 +61,17 @@ Cheese reads older installation receipts. When updating a ZIP installed by an ea
 
 For ZIP releases with a `switch/` path, leave `launcher.nro` in the `file` row. Cheese uses the original name from the archive. For a direct NRO with a required filename, Cheese 0.9.5 also accepts a safe ASCII filename ending in `.nro` in the existing `file` column (up to 79 bytes, no directory separators). For example, `chromium-nx2.nro` under ID `chromium-nx` installs to `/switch/chromium-nx/chromium-nx2.nro`. An explicit name can also override a ZIP filename.
 
-**Compatibility.** Keep `launcher.nro` in shared feeds that serve versions before 0.9.5. Those clients reject a custom name in the `file` column. Cheese itself requires its standard path for self-update.
+Use the following IZSTORE4 entry for an upstream asset named `chromium-nx2.nro`. Replace `VERSION`, `TAG`, `<bytes>` and `<sha256>` with the actual release details.
+
+```text
+IZSTORE4
+app	chromium-nx	nro	VERSION	Chromium NX	shodowlo	Tools	Chromium for Switch 2.
+repository	https://github.com/shodowlo/chromium-nx
+file	<bytes>	<sha256>	chromium-nx2.nro
+github	https://github.com/shodowlo/chromium-nx/releases/download/TAG/chromium-nx2.nro
+```
+
+**Compatibility.** A custom NRO name requires IZSTORE4 and Cheese 0.9.5 or later. Keep `launcher.nro` in feeds that serve older clients. Cheese itself requires its standard path for self-update.
 
 ### List an IZA release
 
