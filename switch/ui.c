@@ -1066,7 +1066,9 @@ static Command version_input(View *view, unsigned buttons) {
 static void draw_brand(Canvas *canvas, int rail, bool compact) {
     const Artwork *art=canvas->art;
     int width=text_ink_width(canvas,NORMAL,"IZ2S Cheese");
-    int block=BRAND_SIZE+(compact ? 0 : 13+width);
+    enum { gap=6, padding=8 };
+    int plate_width=width+2*padding;
+    int block=BRAND_SIZE+(compact ? 0 : gap+plate_width);
     int left=12+(rail-20-block)/2, top=31;
     if (art->brand_loaded) {
         for (int row=0;row<BRAND_PIXELS;++row)
@@ -1076,18 +1078,29 @@ static void draw_brand(Canvas *canvas, int rail, bool compact) {
             }
     } else label(canvas,left+8,top+9,BRAND_SIZE-8,MEDIUM,accent,"IZ");
     if (!compact) {
-        int x=left+BRAND_SIZE+13;
+        int plate_x=left+BRAND_SIZE+gap;
+        int x=plate_x+padding-1;
         int prefix=text_width(canvas,NORMAL,"IZ2S ");
-        /* A second stroke gives the title a little more weight at 1080p. */
+        /* Keep the backing level with the original mouse badge. */
+        rounded(canvas,plate_x,top,plate_width,BRAND_SIZE,12,0xff785363,0xff523846);
+        rounded(canvas,plate_x+1,top+1,plate_width-2,BRAND_SIZE-2,11,0xff53324a,0xff321e2c);
         for (int stroke=0;stroke<=1;++stroke) {
             label(canvas,x+stroke,top+3,prefix,NORMAL,accent,"IZ2S");
             label(canvas,x+prefix+stroke,top+3,width-prefix+4,NORMAL,ink,"Cheese");
         }
-        const char *tag="HOMEBREW";
+        const char tag[]="HOMEBREW";
         int tracking=width-text_ink_width(canvas,SMALL,tag);
+        /* Add one physical pixel to both stems and crossbars. A logical
+         * pixel would alternate between one and two pixels at 1080p. */
         for (int i=0,at=x;tag[i];++i) {
             char glyph[]={tag[i],0};
-            label(canvas,at+i*tracking/7,top+31,24,SMALL,dim,glyph);
+            int position=at+i*tracking/(int)(sizeof tag-2);
+            for (int dy=0;dy<=1;++dy)
+                for (int dx=0;dx<=1;++dx) {
+                    Canvas stroke=*canvas;
+                    stroke.pixels+=dy*canvas->stride+dx;
+                    label(&stroke,position,top+30,24,SMALL,muted,glyph);
+                }
             at+=text_width(canvas,SMALL,glyph);
         }
     }
