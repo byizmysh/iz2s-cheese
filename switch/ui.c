@@ -83,7 +83,7 @@ enum { FILTER_ALL, FILTER_INSTALLED, FILTER_UPDATES, FILTER_TOOLS,
 enum { PAGE_SIZE = STORE_PAGE_SIZE, CARD_X = 272, CARD_Y = 142, CARD_H = 302, CARD_GAP = 14 };
 enum { PAGE_Y = 585, PAGE_PREV_X = 992, PAGE_NEXT_X = 1182, PAGE_BUTTON_W = 52, PAGE_BUTTON_H = 42 };
 enum { RAIL_FULL = 246, RAIL_COMPACT = 82 };
-enum { RAIL_ROW_Y = 114, RAIL_ROW_STEP = 53, RAIL_ROW_H = 43 };
+enum { RAIL_ROW_X = 22, RAIL_ROW_RIGHT_INSET = 18, RAIL_ROW_Y = 114, RAIL_ROW_STEP = 53, RAIL_ROW_H = 43 };
 enum {
     HEADER_ACTION_Y = 40, SEARCH_X = 832, SEARCH_W = 192, CATALOGS_X = 1038, CATALOGS_W = 196,
     WELCOME_ACTION_Y = 270, WELCOME_INSET = 24, WELCOME_PRIMARY_W = 336,
@@ -1061,15 +1061,44 @@ static Command version_input(View *view, unsigned buttons) {
     return NO_JOB;
 }
 
-/* Center the entire wordmark on the rail, using ink rather than the
- * advance of the final glyph. The compact rail keeps the original badge. */
+/* Fit the title to the plate without changing its height or the badge.
+ * Sample the font masks directly so the background stays untouched. */
+static void brand_title(Canvas *canvas, int x, int y, int width) {
+    const char title[]="IZ2S Cheese";
+    const Face *font=&canvas->art->fonts[NORMAL];
+    int natural=text_ink_width(canvas,NORMAL,title);
+    if (natural<=0 || width<=0) return;
+    int at=0;
+    uint32_t color=accent;
+    for (const char *p=title;*p;++p) {
+        unsigned ch=glyph_index(*p);
+        int advance=font->advance[ch];
+        int left=px(x)+px(at)*width/natural;
+        int source=px(advance+2);
+        if (source>FONT_CELL_WIDTH) source=FONT_CELL_WIDTH;
+        int target=source*width/natural;
+        if (left+target>=SCREEN_WIDTH) return;
+        if (*p==' ') color=ink;
+        for (int col=0;col<target;++col) {
+            unsigned u=icon_coord(col,target,source);
+            for (int row=0;row<px(font_height[NORMAL]);++row) {
+                const uint8_t *mask=font->mask[ch][row]+(u>>8);
+                unsigned alpha=icon_mix(mask[0],mask[1],u&255);
+                if (!alpha) continue;
+                UiPixel *pixel=canvas->pixels+(px(y)+row)*canvas->stride+left+col;
+                over(pixel,color,alpha);
+                over(pixel+1,color,alpha);
+            }
+        }
+        at+=advance;
+    }
+}
+
+/* Align the badge and plate with the edges of the active category row. */
 static void draw_brand(Canvas *canvas, int rail, bool compact) {
     const Artwork *art=canvas->art;
-    int width=text_ink_width(canvas,NORMAL,"IZ2S Cheese");
-    enum { gap=6, padding=8 };
-    int plate_width=width+2*padding;
-    int block=BRAND_SIZE+(compact ? 0 : gap+plate_width);
-    int left=12+(rail-20-block)/2, top=31;
+    enum { gap=6, padding=12 };
+    int left=compact ? 12+(rail-20-BRAND_SIZE)/2 : RAIL_ROW_X, top=31;
     if (art->brand_loaded) {
         for (int row=0;row<BRAND_PIXELS;++row)
             for (int col=0;col<BRAND_PIXELS;++col) {
@@ -1079,15 +1108,13 @@ static void draw_brand(Canvas *canvas, int rail, bool compact) {
     } else label(canvas,left+8,top+9,BRAND_SIZE-8,MEDIUM,accent,"IZ");
     if (!compact) {
         int plate_x=left+BRAND_SIZE+gap;
+        int plate_width=rail-RAIL_ROW_RIGHT_INSET-plate_x;
+        int width=plate_width-2*padding;
         int x=plate_x+padding-1;
-        int prefix=text_width(canvas,NORMAL,"IZ2S ");
         /* Keep the backing level with the original mouse badge. */
         rounded(canvas,plate_x,top,plate_width,BRAND_SIZE,12,0xff785363,0xff523846);
         rounded(canvas,plate_x+1,top+1,plate_width-2,BRAND_SIZE-2,11,0xff53324a,0xff321e2c);
-        for (int stroke=0;stroke<=1;++stroke) {
-            label(canvas,x+stroke,top+3,prefix,NORMAL,accent,"IZ2S");
-            label(canvas,x+prefix+stroke,top+3,width-prefix+4,NORMAL,ink,"Cheese");
-        }
+        brand_title(canvas,x,top+3,width);
         const char tag[]="HOMEBREW";
         int tracking=width-text_ink_width(canvas,SMALL,tag);
         /* Add one physical pixel to both stems and crossbars. A logical
@@ -1125,7 +1152,8 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             int y = RAIL_ROW_Y + (int)i*RAIL_ROW_STEP;
             bool active = view->filter == i;
             uint32_t color = active ? background : muted;
-            if (active) rounded(&canvas,compact?18:22,y,rail-(compact?32:40),RAIL_ROW_H,10,accent,accent);
+            if (active) rounded(&canvas,compact?18:RAIL_ROW_X,y,rail-(compact?32:RAIL_ROW_X+RAIL_ROW_RIGHT_INSET),
+                                RAIL_ROW_H,10,accent,accent);
             category_icon(&canvas,i,compact?31:33,y+10,color);
             if (!compact) label(&canvas,70,y+8,rail-90,NORMAL,color,filters[i]);
             if (i == FILTER_UPDATES) {
