@@ -65,7 +65,14 @@ with tempfile.TemporaryDirectory(prefix='cheese-variants-') as folder:
         output=run('update');assert output.startswith(mode+'\t0.8.3\t'+('1'if standalone else '2'))
         metadata.write_text(json.dumps({**release,'assets':assets[-2:]}))
         assert run('update').startswith(mode+'\t0.8.3\t1\t')
-        numbered = json.dumps({**release, 'assets':assets[-2:]}).replace('v0.8.3','v1.0-10')
+        public = json.dumps({**release, 'assets':assets[-2:]}).replace('v0.8.3','v1.0')
+        metadata.write_text(public)
+        assert 'IZ2S Cheese 1.0 is available.' in run('update','0.9.6')
+        for running in ('1.0','1.0.0','1.0.1'):
+            assert 'You are up to date.' in run('update',running)
+        metadata.write_text(public.replace('v1.0','v1.0.1'))
+        assert 'IZ2S Cheese 1.0.1 is available.' in run('update','1.0')
+        numbered = public.replace('v1.0','v1.0-10')
         metadata.write_text(numbered)
         for running in ('0.9.6', '1.0-9', '1.0.9'):
             assert 'IZ2S Cheese 1.0-10 is available.' in run('update',running)

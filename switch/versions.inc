@@ -12,8 +12,7 @@ static bool same_version_kind(PackageKind a, PackageKind b) {
 static bool same_version_source(const App *app, const App *other) {
     const Package *a=&app->package, *b=&other->package;
     if (!same_version_kind(a->kind,b->kind) || strcmp(a->id,b->id) || !strcmp(a->version,b->version)) return false;
-    if (app->catalog==other->catalog) return true;
-    if (!a->release_url[0] || !b->release_url[0]) return false;
+    if (!a->release_url[0] || !b->release_url[0]) return app->catalog==other->catalog;
     const char *end=strstr(a->release_url,"/releases/download/");
     if (!end) return false;
     size_t n=(size_t)(end-a->release_url)+strlen("/releases/download/");
@@ -43,11 +42,15 @@ static bool add_version(VersionList *list, const Package *package, bool catalog,
         if (slot==list->count && (row->preview!=preview ? row->preview :
             compare_versions(row->package.version,package->version)==UPDATE_AVAILABLE)) slot=i;
     }
-    size_t count=(size_t)list->count+1;
-    if (count>UINT_MAX || count>SIZE_MAX/sizeof(AppVersion)) return false;
-    AppVersion *items=realloc(list->items,count*sizeof *items);
-    if (!items) return false;
-    list->items=items;
+    if (list->count==list->capacity) {
+        size_t capacity=list->capacity ? (size_t)list->capacity*2 : 4;
+        if (capacity>UINT_MAX || capacity>SIZE_MAX/sizeof(AppVersion)) return false;
+        AppVersion *next=realloc(list->items,capacity*sizeof *next);
+        if (!next) return false;
+        list->items=next;
+        list->capacity=(unsigned)capacity;
+    }
+    AppVersion *items=list->items;
     memmove(items+slot+1,items+slot,(list->count-slot)*sizeof *items);
     items[slot]=(AppVersion){.package=*package,.preview=preview,.catalog=catalog};
     ++list->count;
@@ -63,12 +66,16 @@ static const char *skip_version_prefix(const char *version) {
 static bool version_from_tag(const Package *base, const char *tag, char version[24]) {
     const char *start=strstr(base->release_url,"/releases/download/")+strlen("/releases/download/");
     size_t n=strcspn(start,"/");
-    if (n==strlen(tag) && !strncmp(start,tag,n)) return false;
+    if (n==strlen(tag) && !strncmp(start,tag,n)) return field(version,24,base->version);
     const char *value=skip_version_prefix(tag);
     const char *number=skip_version_prefix(base->version);
     size_t digits=strlen(number);
-    if (digits<n && !strncmp(start+n-digits,number,digits) && !strncmp(start,tag,n-digits))
-        value=tag+n-digits;
+    if (digits<n && !strncmp(start+n-digits,number,digits)) {
+        /* Keep release channels such as nx2-v1.2 separate from nx1-v1.2. */
+        size_t prefix=n-digits;
+        if (prefix>1 && strncmp(start,tag,prefix)) return false;
+        if (!strncmp(start,tag,prefix)) value=tag+prefix;
+    }
     return field(version,24,value);
 }
 
@@ -94,7 +101,8 @@ static void compact_number(char out[24], const char *version) {
 }
 
 static bool versioned_name(const char *name, const char *original, const char *from, const char *to) {
-    if (!strcasecmp(name,original) || substitute_number(name,original,from,to)) return true;
+    if (!strcasecmp(name,original)) return true;
+    if (substitute_number(name,original,from,to)) return true;
     /* Some releases use names like game-v045.nro for v0.4.5. Preserve
      * hardware numbers in names like app-nx2.nro. */
     if (!numeric_version(from) || !numeric_version(to) || !strchr(from,'.')) return false;
@@ -191,7 +199,8 @@ static bool app_release(Json release, const Package *base, Package *result, bool
             result->files[0]=file;
         }
     }
-    return found;
+    const char *tail=json_space(assets.begin,assets.end);
+    return found && tail<assets.end && *tail==']';
 }
 
 static bool read_publisher_json(const Package *base, unsigned page, ReleaseBuffer *buffer,
@@ -199,11 +208,26 @@ static bool read_publisher_json(const Package *base, unsigned page, ReleaseBuffe
     buffer->capacity=RELEASE_PAGE_BYTES;
     buffer->data=malloc(buffer->capacity+1);
     if (!buffer->data) return message(out,"Not enough memory to load GitHub releases.");
-    if (!github_app_releases(base->release_url,page,release_sink,buffer,cancel,out)) return false;
+    out[0]=0;
+    if (!github_app_releases(base->release_url,page,release_sink,buffer,cancel,out)) {
+        if (!out[0]) message(out,"Could not download GitHub releases.");
+        return false;
+    }
     buffer->data[buffer->bytes]=0;
     const char *end=buffer->data+buffer->bytes;
     const char *after=json_end(buffer->data,end,0);
     if (!after || json_space(after,end)!=end) return message(out,"GitHub returned incomplete release information.");
+    Json root={json_space(buffer->data,end),after};
+    if (*root.begin!=(page ? '[' : '{')) return message(out,"Unexpected GitHub release data.");
+    if (page) {
+        Json item;
+        ++root.begin;
+        unsigned count=0;
+        while (next_object(&root,&item))
+            if (++count>RELEASE_PAGE_SIZE) return message(out,"Too many releases on this page.");
+        const char *tail=json_space(root.begin,root.end);
+        if (tail==root.end || *tail!=']') return message(out,"Incomplete GitHub release list.");
+    }
     return true;
 }
 
@@ -212,12 +236,33 @@ static bool latest_package(Package *package, const atomic_bool *cancel) {
     ReleaseBuffer buffer={0};
     char error[STORE_MESSAGE];
     bool ok=read_publisher_json(package,0,&buffer,cancel,error);
+    if (!ok) { free(buffer.data); return false; }
+    Json release={buffer.data,buffer.data+buffer.bytes};
+    Package candidate;
+    bool preview;
+    ok=app_release(release,package,&candidate,&preview) && !preview;
+    bool different_edition=!ok && json_member(release,"assets").begin && json_member(release,"tag_name").begin;
+    free(buffer.data);
     if (ok) {
-        Json release={buffer.data,buffer.data+buffer.bytes};
-        Package candidate;
-        bool preview;
-        if (app_release(release,package,&candidate,&preview) && !preview &&
+        /* Do not replace a pinned catalog hash for a republished tag. */
+        if (strcmp(candidate.release_url,package->release_url) &&
             compare_versions(package->version,candidate.version)==UPDATE_AVAILABLE) *package=candidate;
+        return true;
+    }
+    /* Some publishers alternate platforms in their releases. Try just one
+     * history page, and never retry a failed network request automatically. */
+    if (!different_edition || (cancel && atomic_load(cancel))) return false;
+    buffer=(ReleaseBuffer){0};
+    if (read_publisher_json(package,1,&buffer,cancel,error)) {
+        const char *end=buffer.data+buffer.bytes;
+        Json page={json_space(buffer.data,end)+1,end}, item;
+        Package best=*package;
+        while (!(cancel && atomic_load(cancel)) && next_object(&page,&item)) {
+            if (!app_release(item,package,&candidate,&preview) || preview) continue;
+            ok=true;
+            if (compare_versions(best.version,candidate.version)==UPDATE_AVAILABLE) best=candidate;
+        }
+        *package=best;
     }
     free(buffer.data);
     return ok;
@@ -245,6 +290,7 @@ bool store_versions(const Store *store, const App *app, VersionList *list, unsig
         if (*releases.begin!='[') ok=message(list->notice,"Could not read the GitHub release list.");
         else ++releases.begin;
         while (ok && next_object(&releases,&item)) {
+            if (cancel && atomic_load(cancel)) break;
             ++rows;
             Package candidate;
             bool preview;

@@ -43,6 +43,8 @@ static int no_file(void) {errno=ENOENT;return -1;}
     "file\t512\t0000000000000000000000000000000000000000000000000000000000000000\tlauncher.nro\n"
 static char queue_catalog[]="IZSTORE4\n" TEST_NRO("a") TEST_NRO("b") TEST_NRO("c") TEST_NRO("d")
     "app\tqueue-a\tnro\t0.9\tQueue a\tExample\tTools\tTest.\n"
+    "file\t512\t1111111111111111111111111111111111111111111111111111111111111111\tlauncher.nro\n"
+    "app\tqueue-b\tnro\t0.9\tQueue b\tExample\tTools\tTest.\n"
     "file\t512\t1111111111111111111111111111111111111111111111111111111111111111\tlauncher.nro\n";
 static char queue_settings[]="IZCATALOGS3\nsd-on\n";
 typedef struct {
@@ -197,6 +199,11 @@ static void test_queue(Entry entry, IzNativeApp *app) {
         press(entry,app,B);
         press(entry,app,RIGHT);
         press(entry,app,A);
+        if (i==0) {
+            press(entry,app,ZR); /* wait behind queue-a */
+            press(entry,app,B);  /* cancel the picker, not queue-a */
+            assert(!completed && creates==started && !install_attempts);
+        }
         press(entry,app,A);
         assert(creates==started && !completed && !install_attempts);
     }

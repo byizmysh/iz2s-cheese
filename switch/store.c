@@ -706,7 +706,10 @@ static bool installed_path(const char *live, const Package *p, char active[STORE
 
 static void cleanup_old(const char *directory, const Package *previous, const Package *next);
 
-static bool bundle_recover(const char *directory);
+static bool bundle_recover_state(const char *directory, bool *verify);
+static bool bundle_recover(const char *directory) {
+    return bundle_recover_state(directory,NULL);
+}
 static bool zip_resources_missing(const char *directory, const Package *package);
 static bool saved_installation(const Store *store, const char *directory, const Package *wanted,
                                const char *active, App *receipt);
@@ -786,9 +789,10 @@ static bool stable_version(const char *value, unsigned parts[3]) {
         size_t digits = strspn(value, "0123456789");
         if (!digits || digits > 4) return false;
         char separator = value[digits];
-        /* Official tags use either X.Y.Z or the numbered X.Y-Z form. */
-        if (separator != (i == 2 ? '\0' : '.') && !(i == 1 && separator == '-')) return false;
+        /* The public X.Y form is equivalent to X.Y.0. Keep X.Y-Z builds readable. */
         parts[i] = (unsigned)strtoul(value, NULL, 10);
+        if (i==1 && !separator) { parts[2]=0; return true; }
+        if (separator != (i == 2 ? '\0' : '.') && !(i == 1 && separator == '-')) return false;
         value += digits + (i < 2);
     }
     return true;
@@ -837,6 +841,10 @@ static InstallState compare_versions(const char *installed, const char *catalog)
 }
 
 static InstallState compare_builds(const Package *previous, const Package *candidate) {
+    /* Different releases can reuse an executable. Its hash alone does not
+     * identify the installed version or its matching resources. */
+    InstallState order=compare_versions(previous->version,candidate->version);
+    if (order==NEWER_INSTALLED || order==UPDATE_AVAILABLE) return order;
     if ((previous->kind == PACKAGE_ZIP_NRO) == (candidate->kind == PACKAGE_ZIP_NRO) &&
         !strcmp(previous->files[0].digest, candidate->files[0].digest) &&
         !strcmp(previous->files[0].name,candidate->files[0].name) &&
@@ -844,7 +852,7 @@ static InstallState compare_builds(const Package *previous, const Package *candi
         (candidate->kind != PACKAGE_ZIP_NRO ||
          (previous->kind == PACKAGE_ZIP_NRO && !strcmp(previous->zip_digest,candidate->zip_digest))))
         return INSTALLED;
-    return compare_versions(previous->version,candidate->version);
+    return order;
 }
 
 static bool self_update_available(const Store *store, const Package *package) {
@@ -884,8 +892,10 @@ static void refresh_app(const Store *store, App *app, bool verify, App *record,
 #endif
     char directory[STORE_PATH], active[STORE_PATH], backup[STORE_PATH];
     module_paths(store, &app->package, directory, active, backup);
-    if ((verify && !bundle_recover(directory)) || !installed_path(directory,&app->package,active) ||
-        (verify && !recover(directory, active, backup, &app->package))) { app->state = UNAVAILABLE; return; }
+    /* A cold start must settle a pending SD transaction before the cached
+     * list reads any receipt, marker or executable it may have replaced. */
+    if (!bundle_recover_state(directory,&verify) || !installed_path(directory,&app->package,active) ||
+        !recover(directory, active, backup, &app->package)) { app->state = UNAVAILABLE; return; }
     FileState state = file_state(active);
     App receipt;
     bool recorded = false;
@@ -960,7 +970,13 @@ static const char *json_end(const char *p, const char *end, unsigned depth) {
         for (++p; p < end; ++p) {
             if ((unsigned char)*p < 32) return NULL;
             if (*p == '"') return p + 1;
-            if (*p == '\\' && ++p == end) return NULL;
+            if (*p=='\\') {
+                if (++p==end) return NULL;
+                if (*p=='u') {
+                    for (unsigned i=0;i<4;++i)
+                        if (++p==end || !*p || !strchr("0123456789abcdefABCDEF",*p)) return NULL;
+                } else if (!*p || !strchr("\"\\/bfnrt",*p)) return NULL;
+            }
         }
         return NULL;
     }
@@ -983,10 +999,23 @@ static const char *json_end(const char *p, const char *end, unsigned depth) {
         }
         return NULL;
     }
-    const char *start = p;
-    while (p < end && *p != ',' && *p != '}' && *p != ']' &&
-           *p != ' ' && *p != '\r' && *p != '\n' && *p != '\t') ++p;
-    return p == start ? NULL : p;
+    if (end-p>=4 && (!memcmp(p,"true",4) || !memcmp(p,"null",4))) return p+4;
+    if (end-p>=5 && !memcmp(p,"false",5)) return p+5;
+    if (*p=='-') ++p;
+    if (p==end || *p<'0' || *p>'9') return NULL;
+    if (*p=='0') ++p;
+    else while (p<end && *p>='0' && *p<='9') ++p;
+    if (p<end && *p=='.') {
+        if (++p==end || *p<'0' || *p>'9') return NULL;
+        while (p<end && *p>='0' && *p<='9') ++p;
+    }
+    if (p<end && (*p=='e' || *p=='E')) {
+        ++p;
+        if (p<end && (*p=='+' || *p=='-')) ++p;
+        if (p==end || *p<'0' || *p>'9') return NULL;
+        while (p<end && *p>='0' && *p<='9') ++p;
+    }
+    return p;
 }
 
 static Json json_member(Json object, const char *key) {
@@ -1127,6 +1156,8 @@ bool store_check_update(Store *store, const atomic_bool *cancel, char out[STORE_
     ReleaseBuffer buffer = {.data = malloc(64u * 1024u + 1), .capacity = 64u * 1024u};
     if (!buffer.data) return message(out, "Not enough memory to check updates.");
     bool ok = github_latest_release(release_sink, &buffer, cancel, out);
+    buffer.data[buffer.bytes]=0;
+    if (cancel && atomic_load(cancel)) ok=message(out,"Cheese update check cancelled.");
     App update = {0};
     if (ok) {
         const char *end = json_end(buffer.data, buffer.data + buffer.bytes, 0);
@@ -2245,14 +2276,18 @@ static bool install_package(const Store *store, const App *app, bool confirmed_v
         return message(out, "This copy is managed outside this store.");
     if (!self && !exists && !saved_installation(store,directory,&package,active,&old))
         memset(&old,0,sizeof old);
+    if (confirmed_version && strcmp(app->installed_version,old.package.version))
+        return message(out,"The installed version changed. Open Versions again to confirm the new target.");
     InstallState change = old.package.count && !self ? compare_builds(&old.package,&package) : NOT_INSTALLED;
     if (change == NEWER_INSTALLED && !confirmed_version) return message(out, "A newer version is already installed.");
 
-    if (package.kind == PACKAGE_ZIP_NRO || old.package.kind == PACKAGE_ZIP_NRO ||
-        named_nro(&package) || named_nro(&old.package)) {
+    /* Publish even a plain NRO together with its receipt. This also handles
+     * two versions sharing the same executable and receipt filename. */
+    if (!self && (package.kind==PACKAGE_NRO || package.kind==PACKAGE_ZIP_NRO ||
+        old.package.kind==PACKAGE_ZIP_NRO || named_nro(&old.package))) {
         if (!bundle_apply(store,&package,&old.package,directory,active,progress,false,out)) return false;
         if (!inventory_record(store,&package))
-            return message(out,"Installed, but the local Installed list could not be saved.");
+            snprintf(out,STORE_MESSAGE,"Installed %s. Could not save the local app list. Refresh after checking SD space.",package.version);
 #ifndef IZ_STORE_STANDALONE
         module_paths(store,&package,directory,active,backup);
         if (installed_path(directory,&package,active)) sync_installed_nro_icon(store,&package,active);
@@ -2330,16 +2365,20 @@ static bool install_package(const Store *store, const App *app, bool confirmed_v
         snprintf(out,STORE_MESSAGE,"Updated to %s. Reopen IZ2S Cheese.",package.version);
         return true;
     }
-    if (exists && (rename(active, backup) || !commit(directory)))
+    if (exists && (rename(active, backup) || !commit(directory))) {
+        recover(directory,active,backup,&package);
         return message(out, "Could not keep the previous version.");
+    }
     if (rename(stage, active)) {
         if (exists) recover(directory,active,backup,&package);
         return message(out, "Could not activate the package.");
     }
     if (!commit(directory)) return message(out, "The SD card did not confirm the installation.");
     if (old.package.count && (!exists || unlink(backup)==0)) cleanup_old(directory,&old.package,&package);
-    if (!inventory_record(store,&package)) return message(out,"Installed, but the local Installed list could not be saved.");
-    if (!commit(directory)) return message(out, "The SD card did not confirm cleanup.");
+    if (!inventory_record(store,&package) || !commit(directory)) {
+        snprintf(out,STORE_MESSAGE,"Installed %s. Check SD space and refresh the local app list.",package.version);
+        return true;
+    }
 #ifndef IZ_STORE_STANDALONE
     sync_installed_nro_icon(store,&package,active);
 #endif
@@ -2372,7 +2411,7 @@ bool store_install_release(const Store *store, const App *app, const Package *se
     bool ok=install_package(store,&target,selection!=NULL,progress,out);
     if (ok && fallback) {
         size_t length=strlen(out);
-        snprintf(out+length,STORE_MESSAGE-length,"%s Used catalog version. GitHub check unavailable.",
+        snprintf(out+length,STORE_MESSAGE-length,"%s Used catalog version. No compatible GitHub release verified.",
                  length && out[length-1]=='.' ? "" : ".");
     }
     return ok;

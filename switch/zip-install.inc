@@ -136,7 +136,7 @@ static bool run_plan(const char *live, const char *journal, ZipPhase phase, Prog
     return fclose(f)==0 && ok;
 }
 
-static bool bundle_recover(const char *live) {
+static bool bundle_recover_state(const char *live, bool *verify) {
     struct stat st;
     if (lstat(live,&st)) return errno==ENOENT;
     if (!S_ISDIR(st.st_mode)) return false;
@@ -152,6 +152,8 @@ static bool bundle_recover(const char *live) {
     const char *journal=file_state(done)!=ABSENT ? done : plan;
     FileState state=file_state(journal);
     if (state==ABSENT) return true;
+    /* A completed rename may precede the global installed-list write. */
+    if (verify) *verify=true;
     if (state!=REGULAR || !run_plan(live,journal,journal==done ? ZIP_CLEAN_DONE : ZIP_CLEAN_PLAN,(Progress){0}))
         return false;
     return path(name,"%s/.izstore-member.tmp",live) && erase_regular(name) &&
@@ -273,7 +275,7 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         !path(done,"%s/.izstore-zip.done",live) || !path(manifest,"%s/.izstore-resources.tsv",live) ||
         !path(scratch,"%s/.izstore-member.tmp",live) || !path(archive,"%s/.izstore-zip.download",live) ||
         !path(staged,"%s/.izstore-zip.launcher",live) || !(b.plan=open_new(plan)))
-        return message(out,"Could not start the ZIP transaction on SD.");
+        return message(out,"Could not start the installation on SD. Check free space.");
     bool zipped=p->kind==PACKAGE_ZIP_NRO, had_zip=previous->kind==PACKAGE_ZIP_NRO;
     bool ok=flush(b.plan) && commit(live);
     out[0]=0;
@@ -336,10 +338,10 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
         run_plan(live,apply,ZIP_PUBLISH,progress) && !cancelled(progress) && commit(live) && !rename(apply,done);
     else ok=false;
     if (ok) ok=commit(live);
-    if (!bundle_recover(live)) return message(out,"ZIP transaction pending. Reopen Cheese to recover.");
+    if (!bundle_recover(live)) return message(out,"File changes pending. Reopen Cheese to recover.");
     if (!ok) {
         if (cancelled(progress)) return message(out,"Installation cancelled.");
-        if (!out[0]) message(out,"Could not complete the ZIP installation. Check free space on SD.");
+        if (!out[0]) message(out,"Could not apply file changes. Check free space on SD.");
         return false;
     }
     if (remove) snprintf(out,STORE_MESSAGE,"Removed. Saved data is still on SD.");

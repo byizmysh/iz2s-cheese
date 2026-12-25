@@ -89,7 +89,7 @@ github	https://github.com/OWNER/REPO/releases/download/v1.0.0/my-app.iza
 
 ### Update a catalog entry
 
-To update an entry, edit the version, release URL, byte count, and SHA-256 in the same commit. For a local copy of the exact release asset, use `wc -c < app.nro` and `sha256sum app.nro`. Refresh the catalog to update the app list and the **Updates** tab. Cheese 1.0-12 can also check the publisher directly during installation or when the user opens **Versions**.
+To update an entry, edit the version, release URL, byte count, and SHA-256 in the same commit. For a local copy of the exact release asset, use `wc -c < app.nro` and `sha256sum app.nro`. Refresh the catalog to update the app list and the **Updates** tab. Cheese 1.0 can also check the publisher directly during installation or when the user opens **Versions**.
 
 `artwork.bin` is optional. New packs use `IZART2\n` followed by an unsigned 32-bit little-endian image count. Each record contains a 48-byte NUL-padded app ID followed by 96 × 96 RGBA pixels in row order. Use the same IDs as in the TSV. Existing `IZART1\n` packs with their unsigned one-byte image count remain supported. Counts and file lengths are validated before reading images. Thumbnails are loaded on demand into a bounded cache; a larger catalog does not allocate every image in memory.
 
@@ -119,13 +119,13 @@ supported by the IZ2S edition of IZ2S Cheese.
 
 ## Version history in IZSTORE4
 
-A single entry with a direct GitHub release URL is enough for Cheese 1.0-12 to look up other releases. Cheese reads the repository from the `github` row. The optional `repository` row is a link for users. A candidate must have a matching asset name (allowing the version number to change), a valid size and a SHA-256 digest. A different edition or an ambiguous match is skipped. The default install only accepts a newer comparable stable release. Users can explicitly select older versions and pre-releases.
+A single entry with a direct GitHub release URL is enough for Cheese 1.0 to look up other releases. Cheese reads the repository from the `github` row. The optional `repository` row is a link for users. A candidate must have a matching asset name (allowing the version number to change), a valid size and a SHA-256 digest. A different edition or an ambiguous match is skipped. The default install only accepts a newer comparable stable release. If the latest tag has no matching build, Cheese can check up to 20 recent releases for one. An unavailable API leaves the catalog as the fallback. Users can explicitly select older versions and pre-releases.
 
 For a ZIP discovered on GitHub, Cheese checks the publisher's archive digest before extraction, requires the catalog's NRO member path, validates the executable and records its size and SHA-256. For an explicit ZIP catalog entry, both the archive and executable must match the supplied checksums.
 
 To offer older releases offline or cover renamed files, repeat the complete `app` group in IZSTORE4 with the same ID and a different version. Supply the exact file records for each build. Cheese displays one card, prefers the newest comparable version of the same build type and offers the others under **Versions**. A direct NRO still takes priority over a ZIP. Duplicate ID, kind and version combinations are invalid. Reserve one entry per kind for Cheese itself.
 
-Clients before 1.0-12 reject repeated entries of the same ID and kind. Keep one entry per kind in shared catalogs that serve older clients. GitHub history works with those catalogs without changes.
+Clients before 1.0 reject repeated entries of the same ID and kind. Keep one entry per kind in shared catalogs that serve older clients. GitHub history works with those catalogs without changes.
 
 ## Cheese updates
 

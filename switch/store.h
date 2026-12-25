@@ -64,7 +64,7 @@ typedef struct {
 
 typedef struct {
     AppVersion *items;
-    unsigned count, next_page;
+    unsigned count, capacity, next_page;
     char notice[STORE_MESSAGE];
 } VersionList;
 

@@ -117,7 +117,10 @@ void iz_store_run_task(void *context) {
         if (task->command == OPEN_CATALOGS || task->command==BACKGROUND_CATALOGS) mode = CATALOG_CHECK;
         if (task->current->count) store_remember_legacy(task->current,&task->cancel);
         task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings, mode, &task->cancel, task->message);
-        task->result_ready = task->ok || task->result->count || task->command != REFRESH;
+        /* A failed refresh without usable cache must not blank a working list.
+         * Applying new settings may legitimately disable every source. */
+        task->result_ready = task->ok || task->result->count || task->command==LOAD_CATALOG ||
+                             !task->current->count;
         store_restore_sources(task->result,task->current);
         store_inventory(task->result,true,&task->cancel);
         if (task->current->update_checked && !store_show_update(task->result,&task->current->update)) {
@@ -139,7 +142,8 @@ void iz_store_run_task(void *context) {
             store_clear(task->result);
             snprintf(task->result->root, sizeof task->result->root, "%s", SD_ROOT);
             if (task->current->count) store_remember_legacy(task->current,&task->cancel);
-            task->ok = store_fetch_list(task->result, &task->settings, task->message);
+            task->ok = store_refresh_catalog(task->result,SD_ROOT,&task->settings,CATALOG_REFRESH,
+                                             &task->cancel,task->message);
             task->result_ready = task->ok || task->result->count;
             store_restore_sources(task->result,task->current);
             store_inventory(task->result,true,&task->cancel);
@@ -165,6 +169,14 @@ void iz_store_run_task(void *context) {
         task->result_ready = task->ok;
         network_status(task);
     } else {
+        /* Reserve the refreshed list before committing any changes to SD. */
+        store_clear(task->result);
+        if (!store_clone(task->result,task->current)) {
+            task->ok=false;
+            snprintf(task->message,sizeof task->message,"Not enough memory for the app list. No changes made.");
+            atomic_store(&task->done,true);
+            return;
+        }
         Progress transfer={.report=progress, .context=task, .cancel=&task->cancel};
         if (task->command == INSTALL)
             task->ok = store_install_release(task->current,task->app,task->selection.count ? &task->selection : NULL,
@@ -172,10 +184,6 @@ void iz_store_run_task(void *context) {
         else if (task->command == UPDATE_STORE)
             task->ok = store_install(task->current,task->app,transfer,task->message);
         else task->ok = store_remove(task->current, task->app, task->message);
-        if (!store_clone(task->result, task->current)) {
-                task->ok = false; snprintf(task->message, sizeof task->message, "Not enough memory for catalog.");
-                atomic_store(&task->done, true); return;
-            }
         task->result_ready = true;
         if (task->command == UPDATE_STORE && task->current->update_checked) {
             store_refresh(task->result, &task->result->update);
@@ -557,7 +565,9 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         if (task->command==LOAD_VERSIONS) {
             view->versions_loading=false;
             if (!task->ok || atomic_load(&task->cancel)) view->screen=DETAILS;
-            else if (view->version_row>=view->versions.count) view->version_row=view->versions.count-1;
+            else if (!view->versions.count) view->screen=DETAILS;
+            else if (view->version_row>=view->versions.count)
+                view->version_row=view->versions.next_page ? view->versions.count : view->versions.count-1;
         }
         view->busy = false;
         view->failure = !task->ok && !atomic_load(&task->cancel);
@@ -574,8 +584,14 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                 view->catalog_row = view->settings.count;
         }
         view_filter(view, store);
-        if (!view_focus_app(view,store,selected_id) && (view->screen==DETAILS || view->screen==REPOSITORY ||
-            view->screen==VERSIONS || view->screen==CONFIRM_VERSION)) view->screen=CATALOG;
+        if (!view_focus_app(view,store,selected_id)) {
+            /* An update can remove the current row from the Updates tab.
+             * Never redirect Back or a pending confirmation to its neighbour. */
+            view->downloads_back=CATALOG;
+            if (view->screen==DETAILS || view->screen==REPOSITORY || view->screen==VERSIONS ||
+                view->screen==CONFIRM_VERSION || view->screen==CONFIRM_REMOVE ||
+                view->screen==CONFIRM_COMPATIBILITY) view->screen=CATALOG;
+        }
         if (view->screen!=VERSIONS) view->versions_waiting=false;
         if (task->command == CHECK_NETWORK || task->command == FETCH_LIST || task->command == CHECK_STORE_UPDATE ||
             task->command == STARTUP_CHECK || task->command == UPDATE_STORE) {
@@ -628,6 +644,8 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         session->dirty=true;
         command=NO_JOB;
     }
+    if (view->screen!=VERSIONS && view->screen!=CONFIRM_VERSION && !view->versions_loading &&
+        view->versions.items) store_versions_clear(&view->versions);
     if (command == CANCEL_DOWNLOAD) {
         atomic_store(&task->cancel, true);
         view->cancellable = false;

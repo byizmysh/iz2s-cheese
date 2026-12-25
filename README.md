@@ -30,7 +30,7 @@ GitHub Releases provides the standalone NRO build for Switch 2 homebrew launcher
 
 Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro` and open **IZ2S Cheese** from the console's homebrew menu. By default, Cheese installs apps at `/switch/<id>/<id>.nro`.
 
-Cheese checks its official GitHub release on startup when it runs from the standard SD path. When an update is available, it appears under **Updates**. You can also check from **Settings → Check for Cheese updates**. To move from 0.9.6 or earlier to a `1.0-N` build, replace the NRO at its existing path once.
+Cheese checks its official GitHub release on startup when it runs from the standard SD path. When an update is available, it appears under **Updates**. You can also check from **Settings → Check for Cheese updates**. To upgrade from an earlier build that does not recognize the 1.0 tag, replace the NRO at its existing path once.
 
 Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserves the NRO filename and installs matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
@@ -40,7 +40,7 @@ On a fresh installation, Cheese automatically loads the Switch 2 Homebrew Catalo
 
 Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search and return to the category and app you were browsing. **ZL** switches between the full sidebar and the compact icon view.
 
-Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, **ZL** enables only that source, and **Y** edits a custom URL. Press **B** to save all changes and reload once. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
+Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, **ZL** enables only that source, and **Y** edits a custom URL. Press **B** to save all changes and reload once. Press **−** or tap **Discard** to restore the previous selection, including after an SD write error. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
 
 Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Open community catalog**. Other GitHub repository URLs use `main/catalog/catalog.tsv`. A link to a specific TSV selects that file. When upgrading, Cheese switches the enabled community catalog to IZSTORE4 after the first successful download. If the device is offline, it can still show the previous cache. Other saved catalog addresses and enabled states carry over. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
 
@@ -52,7 +52,7 @@ For a local catalog, place `catalog.tsv` and `artwork.bin` in `/switch/iz2s-chee
 
 ## Install or switch versions
 
-Open an app and press **A** to install or update it. For GitHub downloads, Cheese checks the publisher's latest stable release when the job starts. It uses a newer numbered release if the asset matches the catalog build and has a published SHA-256 digest. If the check fails, Cheese uses the catalog version and reports this in **Downloads**. Normal updates never roll back a numbered version.
+Open an app and press **A** to install or update it. For GitHub downloads, Cheese checks the publisher's latest stable release when the job starts. It uses a newer numbered release if the asset matches the catalog build and has a published SHA-256 digest. If the publisher's latest release is for a different platform, Cheese checks the first page of recent releases for a compatible build. If the check fails, Cheese uses the catalog version and reports this in **Downloads**. Normal updates never roll back a numbered version.
 
 To choose a specific version, open the app and press **ZR** or tap **Versions**. The list shows the installed version, source, size and release type. Use **Up/Down** to select a row, **L/R** to turn pages and **Load more releases** to fetch older releases. You can also choose **Check versions** on an installed app, even if the catalog shows no update.
 
@@ -65,6 +65,8 @@ Cheese shows versions listed in the catalog and matching assets from the same Gi
 ## Queue downloads
 
 Choose **Install**, **Update**, or **Repair** to start a job. Press **B** or **+** to minimize Downloads, then open another app and choose **Add to queue**. Cheese downloads and installs each app in order. Press **+** while browsing to open Downloads and see recent results. Select a row and press **X** to remove a waiting job or cancel the current download.
+
+A failed or cancelled job leaves the rest of the queue available. If you close Cheese during an NRO or ZIP install, reopen it with the same catalog enabled. Cheese checks for interrupted file changes before it displays the installed version. It restores the previous files if the install was interrupted before the final commit, or finishes cleanup if the new files were committed. Check the version before retrying. Waiting jobs are kept in memory only.
 
 ## Publish your own catalog
 

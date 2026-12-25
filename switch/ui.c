@@ -43,6 +43,7 @@ EnqueueResult install_queue_add(InstallQueue *queue, const App *app, const Packa
     if (selection) job->selection=*selection;
     else job->latest=package->release_url[0] && (app->state==NOT_INSTALLED || app->state==UPDATE_AVAILABLE);
     strcpy(job->version,package->version);
+    strcpy(job->installed_version,app->installed_version);
     strcpy(job->digest,package->files[0].digest);
     strcpy(job->zip_digest,package->zip_digest);
     strcpy(job->url,package->release_url);
@@ -63,13 +64,14 @@ int install_queue_take(InstallQueue *queue, const Store *store, unsigned *slot) 
             const App *app=&store->apps[index];
             const Package *package=&app->package;
             if (app->receipt_only || package->kind!=job->kind || strcmp(package->id,job->id) ||
+                strcmp(app->installed_version,job->installed_version) ||
                 strcmp(package->version,job->version) || strcmp(package->files[0].digest,job->digest) ||
                 strcmp(package->zip_digest,job->zip_digest) || strcmp(package->release_url,job->url)) continue;
             *slot=index;
             job->state=DOWNLOAD_RUNNING;
             return (int)i;
         }
-        install_queue_finish(job,DOWNLOAD_FAILED,"This build changed in the catalog. Open the app and add it again.");
+        install_queue_finish(job,DOWNLOAD_FAILED,"The app or catalog changed. Open the app and add it again.");
     }
     return -1;
 }
@@ -262,23 +264,66 @@ static void wrap(Canvas *canvas, int x, int y, int width, int lines, int size, u
     }
 }
 
-static void cover(Canvas *canvas, int x, int y, int index, int size) {
-    rectangle(canvas,x,y,size,size,0xff66534f);
-    index = index < 0 ? -1 : artwork_slot(canvas->art, (unsigned)index);
-    if (index < 0 || !canvas->art->loaded[index]) {
-        outline(canvas,x+size/4,y+size/4,size/2,size/2,3,muted);
+/* Bilinear scaling keeps the catalog's small thumbnails smooth at 1080p.
+ * Interpolate two independent byte lanes at a time, including opacity. */
+static uint32_t icon_mix(uint32_t a, uint32_t b, unsigned factor) {
+    const uint32_t mask=0x00ff00ff;
+    uint32_t lo=(a&mask)*(256-factor)+(b&mask)*factor;
+    uint32_t hi=((a>>8)&mask)*(256-factor)+((b>>8)&mask)*factor;
+    return ((lo>>8)&mask) | (hi & (mask<<8));
+}
+
+static unsigned icon_coord(int pos, int dimension, int source) {
+    int at=(2*pos+1)*source*128/dimension-128;
+    return at<0 ? 0 : at>=(source-1)*256 ? (unsigned)(source-1)*256-1 : (unsigned)at;
+}
+
+static void cover(Canvas *canvas, int x, int y, const App *app, int size) {
+    int index=app->icon<0 ? -1 : artwork_slot(canvas->art,(unsigned)app->icon);
+    int source=ART_SIZE;
+    const uint32_t *pixels;
+    if (index>=0 && canvas->art->loaded[index]) {
+        pixels=canvas->art->icons[index];
+        rectangle(canvas,x,y,size,size,0xff66534f);
+    } else if (!strcmp(app->package.id,"iz2s-cheese") && canvas->art->brand_loaded) {
+        pixels=canvas->art->brand;
+        source=BRAND_PIXELS;
+    } else {
+        /* A missing thumbnail should still identify the app offline. */
+        char initials[3]={0};
+        unsigned count=0;
+        bool word=true;
+        for (const char *p=app->package.title;*p && count<2;++p) {
+            char ch=*p;
+            if (ch>='a' && ch<='z') ch-='a'-'A';
+            if ((ch>='A' && ch<='Z') || (ch>='0' && ch<='9')) {
+                if (word) initials[count++]=ch;
+                word=false;
+            } else word=true;
+        }
+        if (count==1 && !strncmp(app->package.title,"IZ",2)) {
+            char letter=app->package.title[2];
+            if (letter>='a' && letter<='z') letter-='a'-'A';
+            if (letter>='A' && letter<='Z') initials[1]=letter;
+        }
+        if (!count) initials[0]='?';
+        rounded(canvas,x,y,size,size,10,edge,panel);
+        label(canvas,x+(size-text_ink_width(canvas,LARGE,initials))/2,y+(size-42)/2,112,LARGE,ink,initials);
         return;
     }
-    const uint32_t *pixels = canvas->art->icons[index];
     int left = px(x), top = px(y);
     int width = px(x+size)-left, height = px(y+size)-top;
-    for (int row = 0; row < height; ++row)
+    for (int row = 0; row < height; ++row) {
+        unsigned v=icon_coord(row,height,source);
+        const uint32_t *line=pixels+(v>>8)*source;
         for (int col = 0; col < width; ++col) {
-            int source_row = (2 * row + 1) * ART_SIZE / (2 * height);
-            int source_col = (2 * col + 1) * ART_SIZE / (2 * width);
-            uint32_t color = pixels[source_row * ART_SIZE + source_col];
+            unsigned u=icon_coord(col,width,source);
+            const uint32_t *p=line+(u>>8);
+            uint32_t color=icon_mix(icon_mix(p[0],p[1],u&255),
+                                    icon_mix(p[source],p[source+1],u&255),v&255);
             over(&canvas->pixels[(top+row)*canvas->stride+left+col],color,color >> 24);
         }
+    }
 }
 
 static bool has_update_action(InstallState state) {
@@ -437,6 +482,12 @@ static uint32_t status_color(InstallState state) {
 static const char *tile_status(const App *app) {
     switch (app->state) {
         case UPDATE_AVAILABLE: return "Update";
+        case SELF_ENTRY:
+#ifdef IZ_STORE_VERSION
+            return IZ_STORE_VERSION;
+#else
+            return app->installed_version[0] ? app->installed_version : app->package.version;
+#endif
         case EXTERNAL: return "Manual install";
         case NEWER_INSTALLED: return "Newer installed";
         case REPAIR_AVAILABLE: return app->receipt_only ? "Files missing" : "Repair";
@@ -491,7 +542,7 @@ static void card(Canvas *canvas, int x, int y, int width, const App *app, bool f
     if (frame > FRAME_MAX) frame = FRAME_MAX;
     int frame_x = x + (width-frame)/2, frame_y = y + 137 - frame/2;
     rounded(canvas,frame_x,frame_y,frame,frame,14,0xff35223e,0xff28162f);
-    cover(canvas,frame_x+FRAME_PAD,frame_y+FRAME_PAD,app->icon,frame-2*FRAME_PAD);
+    cover(canvas,frame_x+FRAME_PAD,frame_y+FRAME_PAD,app,frame-2*FRAME_PAD);
     rectangle(canvas,x+16,y+231,width-32,1,focused?accent:edge);
     tile_title(canvas,x+14,y+239,width-28,app->package.title);
     status_icon(canvas,app->state,x+15,y+269);
@@ -539,7 +590,7 @@ static void detail(Canvas *canvas, const Store *store, const App *app, const Vie
     label(canvas,CARD_X,48,790,LARGE,ink,app->package.title);
     rectangle(canvas,CARD_X,105,952,1,edge);
     rectangle(canvas,CARD_X,132,222,386,panel);
-    cover(canvas,CARD_X+21,153,app->icon,180);
+    cover(canvas,CARD_X+21,153,app,180);
     label(canvas,CARD_X+22,356,178,NORMAL,kind_color(app),kind(app));
     wrap(canvas,CARD_X+22,400,188,2,SMALL,status_color(app->state),state_name(app));
     status_icon(canvas,app->state,CARD_X+23,460);
@@ -684,6 +735,7 @@ static void catalog_settings(Canvas *canvas, const Store *store, const View *vie
     snprintf(count, sizeof count, "%u of %u sources enabled",
              store_enabled_online_catalogs(&view->settings) + view->settings.sd_enabled, view->settings.count + 1);
     label(canvas,CARD_X,78,SETTINGS_W,SMALL,muted,count);
+    if (view->catalogs_dirty) action_button(canvas,794,44,178,"-","Discard",false);
     action_button(canvas,988,44,246,"ZL","Use only this",false);
     for (unsigned i = 0; i <= view->settings.count; ++i) {
         bool sd = i == view->settings.count;
@@ -1009,6 +1061,40 @@ static Command version_input(View *view, unsigned buttons) {
     return NO_JOB;
 }
 
+/* Center the entire wordmark on the rail, using ink rather than the
+ * advance of the final glyph. The compact rail keeps the original badge. */
+static void draw_brand(Canvas *canvas, int rail, bool compact) {
+    const Artwork *art=canvas->art;
+    int width=text_ink_width(canvas,NORMAL,"IZ2S Cheese");
+    int block=BRAND_SIZE+(compact ? 0 : 13+width);
+    int left=12+(rail-20-block)/2, top=31;
+    if (art->brand_loaded) {
+        for (int row=0;row<BRAND_PIXELS;++row)
+            for (int col=0;col<BRAND_PIXELS;++col) {
+                uint32_t color=art->brand[row*BRAND_PIXELS+col];
+                over(canvas->pixels+(px(top)+row)*canvas->stride+px(left)+col,color,color>>24);
+            }
+    } else label(canvas,left+8,top+9,BRAND_SIZE-8,MEDIUM,accent,"IZ");
+    if (!compact) {
+        int x=left+BRAND_SIZE+13;
+        int prefix=text_width(canvas,NORMAL,"IZ2S ");
+        /* A second stroke gives the title a little more weight at 1080p. */
+        for (int stroke=0;stroke<=1;++stroke) {
+            label(canvas,x+stroke,top+3,prefix,NORMAL,accent,"IZ2S");
+            label(canvas,x+prefix+stroke,top+3,width-prefix+4,NORMAL,ink,"Cheese");
+        }
+        const char *tag="HOMEBREW";
+        int tracking=width-text_ink_width(canvas,SMALL,tag);
+        for (int i=0,at=x;tag[i];++i) {
+            char glyph[]={tag[i],0};
+            label(canvas,at+i*tracking/7,top+31,24,SMALL,dim,glyph);
+            at+=text_width(canvas,SMALL,glyph);
+        }
+    }
+    int inset=compact ? 10 : 16;
+    rectangle(canvas,12+inset,100,rail-20-2*inset,1,edge);
+}
+
 void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
     Canvas canvas = {pixels,stride,art};
     for (int y = 0; y < SCREEN_HEIGHT; ++y) {
@@ -1020,25 +1106,7 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
     int rail = rail_width(view, store);
     bool compact = rail == RAIL_COMPACT;
     rounded(&canvas,12,16,rail-20,625,18,sidebar,bar);
-    const char *brand_title = "IZ2S Cheese";
-    int title_width = text_width(&canvas,NORMAL,brand_title);
-    int group_width = BRAND_SIZE;
-    if (!compact) group_width += 12 + text_ink_width(&canvas,NORMAL,brand_title);
-    if (group_width > rail-20) group_width = rail-20;
-    int brand_x = 12 + (rail-20-group_width)/2;
-    const int brand_y = 32;
-    if (art->brand_loaded) {
-        for (int row = 0; row < BRAND_PIXELS; ++row)
-            for (int col = 0; col < BRAND_PIXELS; ++col) {
-                uint32_t icon = art->brand[row][col];
-                over(&pixels[(px(brand_y)+row)*stride+px(brand_x)+col],icon,icon >> 24);
-            }
-    } else label(&canvas,brand_x+8,brand_y+9,BRAND_SIZE-8,MEDIUM,accent,"IZ");
-    if (!compact) {
-        int text_x = brand_x+BRAND_SIZE+12;
-        label(&canvas,text_x,brand_y+5,title_width+2,NORMAL,ink,brand_title);
-        label(&canvas,text_x,brand_y+29,title_width+2,SMALL,muted,"Homebrew");
-    }
+    draw_brand(&canvas,rail,compact);
     if (view->screen == CATALOG && store->count) {
         for (unsigned i = 0; i < FILTERS; ++i) {
             int y = RAIL_ROW_Y + (int)i*RAIL_ROW_STEP;
@@ -1065,7 +1133,7 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         draw_downloads(&canvas,view);
         return;
     }
-    if (view->screen==VERSIONS || view->screen==CONFIRM_VERSION) {
+    if (view->cursor<view->count && (view->screen==VERSIONS || view->screen==CONFIRM_VERSION)) {
         draw_versions(&canvas,view,&store->apps[view->visible[view->cursor]]);
         return;
     }
@@ -1181,7 +1249,7 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         } else footer_key(&canvas,438,"Y","Download",false);
         if (view->count) footer_key(&canvas,778,"A","Details",true);
         if (!queue_engaged(view)) footer_key(&canvas,916,"-","Settings",false);
-        footer_key(&canvas,1071,"B",view->busy?"Download":view->search[0]?"Clear search":"Exit",false);
+        footer_key(&canvas,1071,"B",view->search[0]?"Clear search":view->busy?"Downloads":"Exit",false);
     } else if (view->screen == CATALOG_SETTINGS) {
         if (view->settings.count < STORE_MAX_CATALOGS) footer_key(&canvas,272,"X","Add URL",false);
         if (view->catalog_row == view->settings.count) {
@@ -1317,6 +1385,7 @@ void view_filter(View *view, const Store *store) {
 }
 
 static void open_catalogs(View *view) {
+    view->saved_settings=view->settings;
     view->catalogs_back = view->screen;
     view->screen = CATALOG_SETTINGS;
 }
@@ -1340,7 +1409,7 @@ static Command settings_action(View *view) {
 
 void view_open_downloads(View *view) {
     if (view->screen==DOWNLOADS) return;
-    view->downloads_back=view->screen;
+    view->downloads_back=view->screen==DETAILS ? DETAILS : CATALOG;
     view->screen=DOWNLOADS;
     int running=install_queue_active(&view->downloads);
     if (running>=0) view->download_row=(unsigned)running;
@@ -1414,7 +1483,14 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
         return NO_JOB;
     }
     if (view->screen == CATALOG_SETTINGS) {
-        if (buttons & (BTN_B | BTN_MINUS | BTN_PLUS)) {
+        if ((buttons & BTN_MINUS) && view->catalogs_dirty) {
+            view->settings=view->saved_settings;
+            if (view->catalog_row>view->settings.count) view->catalog_row=view->settings.count;
+            view->catalogs_dirty=false;
+            view->failure=false;
+            view->message[0]=0;
+            view->screen=view->catalogs_back;
+        } else if (buttons & (BTN_B | BTN_MINUS | BTN_PLUS)) {
             if (view->catalogs_dirty) return APPLY_CATALOGS;
             view->screen = view->catalogs_back;
         }
@@ -1594,6 +1670,7 @@ Command view_touch(View *view, const Store *store, int x, int y) {
     }
     if (hit(x,y,1062,654,218,66)) return view_input(view,store,BTN_B);
     if (view->screen == CATALOG_SETTINGS) {
+        if (view->catalogs_dirty && hit(x,y,794,44,178,46)) return view_input(view,store,BTN_MINUS);
         if (hit(x,y,988,44,246,46)) return view_input(view,store,BTN_ZL);
         if (hit(x,y,264,654,170,66)) return view_input(view,store,BTN_X);
         if (hit(x,y,445,654,165,66)) return view_input(view,store,BTN_Y);
@@ -1622,7 +1699,8 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         if (!view->busy && hit(x,y,400,654,175,66)) return view_input(view,store,BTN_PLUS);
         const App *app = &store->apps[view->visible[view->cursor]];
         if (hit(x,y,900,409,300,67)) return view_input(view,store,BTN_ZR);
-        if (hit(x,y,530,333,670,66)) return view_input(view,store,BTN_R);
+        if (hit(x,y,530,333,670,66) || (!view->busy && hit(x,y,818,654,205,66)))
+            return view_input(view,store,BTN_R);
         if (hit(x,y,575,654,223,66) || hit(x,y,530,513,670,32))
             return view_input(view,store,BTN_Y);
         bool action = detail_action(app,view) != NULL;
@@ -1717,6 +1795,7 @@ void artwork_update(Artwork *art, const char *folder, const Store *store) {
     memset(art->used, 0, sizeof art->used);
     for (unsigned i = 0; i < store->count && i < ART_CACHE_SIZE; ++i) {
         art->used[i] = true; art->indices[i] = i;
-        art->loaded[i] = artwork_read_icon(folder, &store->apps[i], art->icons[i]);
+        art->loaded[i] = store_read_artwork_icon(store,i,art->icons[i]) ||
+                         artwork_read_icon(folder, &store->apps[i], art->icons[i]);
     }
 }

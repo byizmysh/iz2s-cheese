@@ -60,6 +60,12 @@ int main(int argc, char **argv) {
         printf("%u\n", store_read_artwork(&store, NULL));
         return 0;
     }
+    if (!strcmp(command,"cached-state")) {
+        for (unsigned i=0;i<store.count;++i)
+            printf("%s\t%s\n",store.apps[i].package.id,store.apps[i].installed_version);
+        store_clear(&store);
+        return 0;
+    }
     store_inventory(&store,true,NULL);
     const char *art = getenv("IZ_STORE_TEST_ARTWORK");
     for (unsigned i = 0; i < store.count; ++i) {
@@ -198,7 +204,13 @@ int main(int argc, char **argv) {
         unsigned slot;
         int job=install_queue_take(&view.downloads,&store,&slot);
         if (job<0 || &store.apps[slot]!=app) return 3;
-        result=store_install_release(&store,app,&view.downloads.jobs[job].selection,(Progress){0},message);
+        Progress progress={0};
+        atomic_bool stopped=false;
+        if (getenv("IZ_STORE_TEST_CANCEL_VERSION"))
+            progress=(Progress){cancel_extraction,&stopped,&stopped};
+        App queued=*app;
+        if (getenv("IZ_STORE_TEST_CHANGED_VERSION")) strcpy(queued.installed_version,"0.1");
+        result=store_install_release(&store,&queued,&view.downloads.jobs[job].selection,progress,message);
     } else if (!strcmp(command,"install") || !strcmp(command,"raw-install")) {
         if (strcmp(command,"raw-install")) {
             Command action = view_input(&view,&store,BTN_A);

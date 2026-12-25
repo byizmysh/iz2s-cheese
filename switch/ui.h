@@ -26,7 +26,7 @@ typedef struct {
 
 typedef struct {
     Face fonts[FONT_COUNT];
-    uint32_t brand[BRAND_PIXELS][BRAND_PIXELS];
+    uint32_t brand[BRAND_PIXELS * BRAND_PIXELS];
     bool brand_loaded;
     uint32_t icons[ART_CACHE_SIZE][ART_SIZE * ART_SIZE];
     bool loaded[ART_CACHE_SIZE], used[ART_CACHE_SIZE];
@@ -57,7 +57,7 @@ typedef enum {
 } DownloadState;
 
 typedef struct {
-    char id[48], title[64], version[24];
+    char id[48], title[64], version[24], installed_version[24];
     char digest[65], zip_digest[65], url[RELEASE_URL_MAX];
     PackageKind kind;
     Package selection;
@@ -105,7 +105,7 @@ typedef struct {
     char result_title[64];
     char network[STORE_MESSAGE], addresses[STORE_MESSAGE];
     char github[STORE_MESSAGE];
-    StoreSettings settings;
+    StoreSettings settings, saved_settings;
 } View;
 
 int artwork_slot(const Artwork *art, unsigned index);

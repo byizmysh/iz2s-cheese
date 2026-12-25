@@ -14,6 +14,39 @@ bool __wrap_github_latest_release(DownloadSink sink, void *context, const atomic
     fclose(f); return ok;
 }
 
+static void queue_checks(void) {
+    App apps[INSTALL_QUEUE_CAPACITY+1]={0};
+    Store store={.apps=apps,.count=INSTALL_QUEUE_CAPACITY+1};
+    InstallQueue queue={0};
+    for (unsigned i=0;i<store.count;++i) {
+        Package *p=&apps[i].package;
+        snprintf(p->id,sizeof p->id,"sample-%u",i);
+        strcpy(p->version,"3.0");
+        strcpy(apps[i].installed_version,"2.0");
+        p->kind=PACKAGE_NRO;
+        p->count=1;
+        Package older=*p;
+        strcpy(older.version,"1.0");
+        assert(install_queue_add(&queue,&apps[i],&older)==
+            (i<INSTALL_QUEUE_CAPACITY ? QUEUE_ADDED : QUEUE_FULL));
+    }
+    assert(install_queue_add(&queue,&apps[0],NULL)==QUEUE_DUPLICATE);
+    unsigned slot;
+    assert(install_queue_take(&queue,&store,&slot)==0 && slot==0);
+    assert(install_queue_take(&queue,&store,&slot)<0);
+    install_queue_finish(&queue.jobs[0],DOWNLOAD_INSTALLED,"Done");
+    assert(install_queue_take(&queue,&store,&slot)==1 && slot==1);
+    assert(install_queue_add(&queue,&apps[INSTALL_QUEUE_CAPACITY],NULL)==QUEUE_ADDED);
+    assert(install_queue_active(&queue)==0 && !strcmp(queue.jobs[0].id,"sample-1"));
+    assert(!strcmp(queue.jobs[0].selection.version,"1.0"));
+    install_queue_finish(&queue.jobs[0],DOWNLOAD_CANCELLED,"Cancelled");
+    strcpy(apps[2].installed_version,"4.0");
+    strcpy(apps[3].package.version,"5.0");
+    assert(install_queue_take(&queue,&store,&slot)==3 && slot==4);
+    assert(queue.jobs[1].state==DOWNLOAD_FAILED && queue.jobs[2].state==DOWNLOAD_FAILED);
+    assert(install_queue_waiting(&queue)==INSTALL_QUEUE_CAPACITY-4);
+}
+
 int main(int argc,char **argv) {
     assert(argc>=3); char message[STORE_MESSAGE]; Store store={0}; StoreSettings settings;
     if (!strcmp(argv[1],"save-url")) {
@@ -85,6 +118,11 @@ int main(int argc,char **argv) {
         View browsing = {.settings = settings};
         assert(view_touch(&browsing, &store, 1130, 62) == NO_JOB && browsing.screen == CATALOG_SETTINGS);
         assert(view_input(&browsing, &store, BTN_B) == NO_JOB && browsing.screen == CATALOG);
+        assert(view_input(&browsing,&store,BTN_X)==NO_JOB && browsing.screen==CATALOG_SETTINGS);
+        browsing.settings.sd_enabled=!settings.sd_enabled;
+        browsing.catalogs_dirty=browsing.failure=true;
+        assert(view_touch(&browsing,&store,830,60)==NO_JOB && browsing.screen==CATALOG);
+        assert(browsing.settings.sd_enabled==settings.sd_enabled && !browsing.catalogs_dirty && !browsing.failure);
         View settings_view = {.screen = SETTINGS, .settings = settings};
         assert(view_input(&settings_view, &store, BTN_A) == NO_JOB && settings_view.screen == CATALOG_SETTINGS);
         assert(view_touch(&settings_view, &store, 1130, 138) == TOGGLE_CATALOG);
@@ -110,6 +148,7 @@ int main(int argc,char **argv) {
         assert(view.count==4);
 #endif
         unsigned all = view.count;
+        queue_checks();
         assert(store_is_rollback("v1.0-12","1.0-9"));
         assert(store_is_rollback("1.0.1-switch2-12","1.0.1-switch2-9"));
         assert(!store_is_rollback("1.0.1-switch2-12","1.0.1-switch1-9"));
@@ -147,6 +186,8 @@ int main(int argc,char **argv) {
         view_filter(&view,&store);
         assert(view_focus_app(&view,&store,"dual") && !strcmp(store.apps[view.visible[view.cursor]].package.id,"dual"));
         assert(view_input(&view,&store,BTN_A)==NO_JOB && view.screen==DETAILS);
+        assert(view_touch(&view,&store,900,687)==NO_JOB && view.screen==REPOSITORY);
+        assert(view_input(&view,&store,BTN_B)==NO_JOB && view.screen==DETAILS);
         assert(view_touch(&view,&store,1000,435)==LOAD_VERSIONS && view.screen==VERSIONS);
         view.versions_loading=true;
         assert(view_touch(&view,&store,356,335)==CANCEL_DOWNLOAD);

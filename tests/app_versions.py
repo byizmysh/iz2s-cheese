@@ -1,6 +1,8 @@
 """End-to-end version selection using local GitHub responses and release assets."""
 from hashlib import sha256
 import json
+import os
+from unittest.mock import patch
 from zipfile import ZipFile, ZIP_DEFLATED
 
 
@@ -59,6 +61,12 @@ def verify(run, source, release, url, nro, install_root, standalone):
             source.write_text('IZSTORE4\n' + old + middle)
             run('fetch-list', url)
         first.write_text(json.dumps([current_meta, middle_meta, old_meta, future]))
+        # The newest release can be for another hardware variant. Automatic
+        # install can still find the newer compatible stable build on page one.
+        latest.write_text(json.dumps(dict(current_meta,tag_name='v3.0',assets=[])))
+        assert 'Installed 1.10' in run('install', app)
+        assert active.read_bytes() == current_bytes
+        run('remove',app)
         latest.write_text(json.dumps(current_meta))
         assert 'Installed 1.10' in run('install', app)
         assert active.read_bytes() == current_bytes
@@ -72,18 +80,83 @@ def verify(run, source, release, url, nro, install_root, standalone):
         skipped = [dict(invalid, draft=True), dict(invalid, assets=[dict(asset, digest=None)]),
                    dict(invalid, assets=[dict(asset, name='other.nro')]),
                    dict(invalid, assets=[dict(asset, browser_download_url=asset['browser_download_url'].replace('test/', 'other/'))])]
+        for bad in ('[', 'null', json.dumps([old_meta,None]), json.dumps([old_meta])[:-1] + ',broken]',
+                    json.dumps([old_meta]*21), ' ' * (2*1024*1024+1)):
+            first.write_text(bad)
+            assert [r.split('\t')[0] for r in run('versions',app).splitlines()] == ['1.10']
         first.write_text(json.dumps([current_meta, future, middle_meta] + skipped + [dict(invalid, assets=[])] * 13))
+        second.write_text('[{}')
+        assert [r.split('\t')[0] for r in run('versions',app).splitlines()] == ['1.10','1.2','2.0']
         second.write_text(json.dumps([old_meta]))
         options = [row.split('\t')[:2] for row in run('versions', app).splitlines()]
         assert options == [['1.10','stable'], ['1.2','stable'], ['1.1','stable'], ['2.0','preview']], options
+        # A valid archive checksum cannot establish the inner NRO path or
+        # compatibility. Verify the executable before touching live files.
+        payload = release / asset['name']
+        if zipped:
+            with ZipFile(payload,'w') as archive:
+                archive.writestr('changed/app.nro',old_bytes)
+        else:
+            payload.write_bytes(b'not an NRO')
+        wrong_data=payload.read_bytes()
+        wrong_meta=dict(invalid,assets=[dict(asset,size=len(wrong_data),
+                         digest='sha256:'+sha256(wrong_data).hexdigest())])
+        second.write_text(json.dumps([wrong_meta,old_meta]))
+        run('install-version',app,'1.9',code=1)
+        assert active.read_bytes()==current_bytes
         saved = active.parent / 'personal.cfg'
         saved.write_bytes(b'user data')
         original = release / old_meta['assets'][0]['name']
         data = original.read_bytes()
+        original.unlink()
+        assert 'missing' in run('install-version',app,'1.1',code=1)
+        assert active.read_bytes()==current_bytes
+        original.write_bytes(data[:len(data)//2])
+        run('install-version',app,'1.1',code=1)
+        assert active.read_bytes()==current_bytes
         original.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
         assert 'SHA-256' in run('install-version', app, '1.1', code=1)
         assert active.read_bytes() == current_bytes
         original.write_bytes(data)
+        # Reset before publishing, in the middle of replacement and after
+        # the last rename but before the commit. Verify on the *cached* start.
+        directory = active.parent
+        def check_active(version, binary):
+            for _ in range(2):
+                assert run('cached-state').strip() == app + '\t' + version
+                assert active.read_bytes() == binary and saved.read_bytes() == b'user data'
+                if zipped:
+                    assert (directory / 'theme.bin').read_text() == version
+            assert not list(directory.glob('.izstore-z*'))
+            assert len(list(directory.glob('.izstore-*.tsv'))) == (2 if zipped else 1)
+        with patch.dict(os.environ, IZ_STORE_TEST_CANCEL_VERSION='1'):
+            assert 'cancel' in run('install-version',app,'1.1',code=1).lower()
+        check_active('1.10', current_bytes)
+        with patch.dict(os.environ, IZ_STORE_TEST_CHANGED_VERSION='1'):
+            assert 'version changed' in run('install-version',app,'1.1',code=1)
+        check_active('1.10', current_bytes)
+        for point in ['.izstore-z0.tmp' if zipped else '.izstore-z1.tmp', '.izstore-zip.apply', '.izstore-z0.bak', active.name]:
+            with patch.dict(os.environ, IZ_STORE_TEST_RENAME=point):
+                run('install-version', app, '1.1', code=77)
+            check_active('1.10', current_bytes)
+        # A second interruption while recovering should be safe to repeat.
+        with patch.dict(os.environ, IZ_STORE_TEST_RENAME=active.name):
+            run('install-version', app, '1.1', code=77)
+        with patch.dict(os.environ, IZ_STORE_TEST_RENAME='.izstore-zip.plan'):
+            run('cached-state', code=77)
+        check_active('1.10', current_bytes)
+        for point in [active.name, '.izstore-zip.done']:
+            with patch.dict(os.environ, IZ_STORE_TEST_RENAME=point, IZ_STORE_TEST_ENOSPC='1'):
+                run('install-version', app, '1.1', code=1)
+            check_active('1.10', current_bytes)
+        with patch.dict(os.environ, IZ_STORE_TEST_FS_BYTES='1'):
+            assert 'Not enough SD space' in run('install-version',app,'1.1',code=1)
+        check_active('1.10', current_bytes)
+        # Once the done marker exists, both the app and receipt are new.
+        with patch.dict(os.environ, IZ_STORE_TEST_RENAME='.izstore-zip.done'):
+            run('install-version',app,'1.1',code=77)
+        check_active('1.1', old_bytes)
+        assert 'Updated to 1.10' in run('install', app)
         assert 'Rolled back to 1.1' in run('install-version', app, '1.1')
         assert active.read_bytes() == old_bytes and saved.read_bytes() == b'user data'
         assert run('updates').strip() == app
@@ -102,3 +175,16 @@ def verify(run, source, release, url, nro, install_root, standalone):
         assert not active.exists()
         for page in (latest, first, second):
             page.unlink()
+
+    # Two tags can have the exact same binary. Version and rollback state
+    # must still change, including after a cold start.
+    first_release, _, binary = build('1.0')
+    same = first_release.replace('\t1.0\t','\t2.0\t').replace('/v1.0/', '/v2.0/')
+    source.write_text('IZSTORE4\n' + first_release + same)
+    run('fetch-list',url)
+    assert 'Installed 2.0' in run('install',app)
+    assert 'Rolled back to 1.0' in run('install-version',app,'1.0')
+    assert run('cached-state').strip() == app + '\t1.0' and run('updates').strip()==app
+    assert 'Updated to 2.0' in run('install',app)
+    assert active.read_bytes()==binary and not run('updates')
+    run('remove',app)

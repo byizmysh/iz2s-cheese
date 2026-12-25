@@ -69,6 +69,21 @@ with TemporaryDirectory(prefix='iz-store-check-') as directory:
 #include <dirent.h>
 #include <errno.h>
 
+/* Stop the process after a real SD rename, or emulate a failed media write
+ * before the rename. The next invocation has no in-memory state to rely on. */
+int __real_rename(const char *,const char *);
+int __wrap_rename(const char *from,const char *to) {
+    static bool fired;
+    const char *leaf=strrchr(to,'/');
+    const char *point=getenv("IZ_STORE_TEST_RENAME");
+    if (fired || !point || strcmp(leaf ? leaf+1 : to,point)) return __real_rename(from,to);
+    fired=true;
+    if (getenv("IZ_STORE_TEST_ENOSPC")) { errno=ENOSPC; return -1; }
+    int status=__real_rename(from,to);
+    if (!status) _Exit(77);
+    return status;
+}
+
 DIR *__real_opendir(const char *path);
 DIR *__wrap_opendir(const char *path) {
     if (!getenv("IZ_STORE_TEST_NO_DIR_SCAN")) return __real_opendir(path);
@@ -219,7 +234,7 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
             *(['-DIZ_STORE_STANDALONE'] if standalone else []),
             '-I' + str(module / 'switch'), module / 'host-check.c', mock,
             *(module / 'switch' / name for name in ('store.c', 'ui.c', 'download.c', 'zip-reader.c', 'installed-artwork.c')),
-            '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-Wl,--wrap=github_app_releases', '-Wl,--wrap=statvfs', '-Wl,--wrap=opendir', '-lssl', '-lcrypto', '-o', binary,
+            '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-Wl,--wrap=github_app_releases', '-Wl,--wrap=statvfs', '-Wl,--wrap=opendir', '-Wl,--wrap=rename', '-lssl', '-lcrypto', '-o', binary,
         ], check=True)
 
         def run(*args, code=0):
