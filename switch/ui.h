@@ -34,9 +34,9 @@ typedef struct {
 } Artwork;
 
 typedef enum { CATALOG, DETAILS, CONFIRM_REMOVE, SETTINGS, CONFIRM_COMPATIBILITY, CATALOG_SETTINGS,
-               SETTINGS_RESULT, REPOSITORY, ABOUT, CONFIRM_REMOVE_CATALOG, DOWNLOADS } Screen;
+               SETTINGS_RESULT, REPOSITORY, ABOUT, CONFIRM_REMOVE_CATALOG, DOWNLOADS, VERSIONS, CONFIRM_VERSION } Screen;
 typedef enum {
-    NO_JOB, REFRESH, INSTALL, UPDATE_STORE, REMOVE, EXIT, FETCH_LIST, CHECK_NETWORK,
+    NO_JOB, REFRESH, INSTALL, LOAD_VERSIONS, INSTALL_VERSION, UPDATE_STORE, REMOVE, EXIT, FETCH_LIST, CHECK_NETWORK,
     STARTUP_CHECK, CANCEL_DOWNLOAD, LOAD_CATALOG, OPEN_CATALOGS, CHECK_STORE_UPDATE,
     CACHED_START, BACKGROUND_CATALOGS, CYCLE_SOURCE, REMOVE_QUEUED_DOWNLOAD,
     AUTO_UPDATE_CHECK, ONLY_CATALOG, APPLY_CATALOGS, ADD_CATALOG, EDIT_CATALOG, TOGGLE_CATALOG, REMOVE_CATALOG, ENABLE_COMMUNITY, EDIT_SEARCH
@@ -60,6 +60,8 @@ typedef struct {
     char id[48], title[64], version[24];
     char digest[65], zip_digest[65], url[RELEASE_URL_MAX];
     PackageKind kind;
+    Package selection;
+    bool latest;
     DownloadState state;
     char message[STORE_MESSAGE];
 } Download;
@@ -71,7 +73,7 @@ typedef struct {
 
 typedef enum { QUEUE_ADDED, QUEUE_DUPLICATE, QUEUE_FULL } EnqueueResult;
 
-EnqueueResult install_queue_add(InstallQueue *queue, const App *app);
+EnqueueResult install_queue_add(InstallQueue *queue, const App *app, const Package *selection);
 bool install_queue_contains(const InstallQueue *queue, const char *id);
 int install_queue_active(const InstallQueue *queue);
 unsigned install_queue_waiting(const InstallQueue *queue);
@@ -83,6 +85,9 @@ typedef struct {
     Screen catalogs_back, downloads_back;
     InstallQueue downloads;
     unsigned download_row;
+    VersionList versions;
+    unsigned version_row;
+    bool versions_waiting, versions_loading;
     unsigned filter, cursor, count;
     unsigned settings_row;
     unsigned catalog_row;

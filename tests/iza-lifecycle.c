@@ -41,7 +41,9 @@ static int no_file(void) {errno=ENOENT;return -1;}
 #define TEST_CATALOG "sdmc:/iz2s/modules/iz2s-cheese/catalog/catalog.tsv"
 #define TEST_NRO(ID) "app\tqueue-" ID "\tnro\t1.0\tQueue " ID "\tExample\tTools\tTest.\n" \
     "file\t512\t0000000000000000000000000000000000000000000000000000000000000000\tlauncher.nro\n"
-static char queue_catalog[]="IZSTORE4\n" TEST_NRO("a") TEST_NRO("b") TEST_NRO("c") TEST_NRO("d");
+static char queue_catalog[]="IZSTORE4\n" TEST_NRO("a") TEST_NRO("b") TEST_NRO("c") TEST_NRO("d")
+    "app\tqueue-a\tnro\t0.9\tQueue a\tExample\tTools\tTest.\n"
+    "file\t512\t1111111111111111111111111111111111111111111111111111111111111111\tlauncher.nro\n";
 static char queue_settings[]="IZCATALOGS3\nsd-on\n";
 typedef struct {
     unsigned char newlib_file[184];
@@ -173,13 +175,21 @@ static void complete_worker(Entry entry, IzNativeApp *app) {
 }
 
 static void test_queue(Entry entry, IzNativeApp *app) {
-    enum { A=1u, B=1u<<1, X=1u<<2, Y=1u<<3, PLUS=1u<<10, RIGHT=1u<<14, DOWN=1u<<15 };
+    enum { A=1u, B=1u<<1, X=1u<<2, Y=1u<<3, ZR=1u<<9, PLUS=1u<<10, RIGHT=1u<<14, DOWN=1u<<15 };
     queue_fixture=true;
     assert(!entry(app,IZ_NATIVE_INIT));
     complete_worker(entry,app); /* cached SD catalog */
     complete_worker(entry,app); /* background verification */
     press(entry,app,A);
+    press(entry,app,ZR);
+    complete_worker(entry,app); /* two versions from the SD catalog */
+    assert(!install_attempts && completed);
+    press(entry,app,DOWN);
     press(entry,app,A);
+    press(entry,app,B); /* back to the picker without scheduling an install */
+    assert(completed);
+    press(entry,app,A);
+    press(entry,app,A); /* queue the older version */
     int started=creates;
     assert(!install_attempts && !completed);
     press(entry,app,PLUS); /* minimize without cancelling */
@@ -210,7 +220,7 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     assert(!entry(app,IZ_NATIVE_STOP));
     assert(creates==joins && joins==closes);
     queue_fixture=false;
-    puts("ARM64 download queue: minimize, duplicate prevention, FIFO, removal and continuation after failure PASS");
+    puts("ARM64 download queue: version picker, cancellation, minimize, duplicate prevention, FIFO, removal and continuation after failure PASS");
 }
 
 static void test_startup_update(Entry entry, IzNativeApp *app) {

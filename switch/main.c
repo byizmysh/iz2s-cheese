@@ -25,6 +25,8 @@ typedef struct {
     const Store *current;
     Store *result;
     const App *app;
+    VersionList *versions;
+    Package selection;
     Command command;
     atomic_bool done, cancel;
     atomic_uint percent;
@@ -144,6 +146,9 @@ void iz_store_run_task(void *context) {
             if (task->current->update_checked) store_show_update(task->result,&task->current->update);
             if (task->command == STARTUP_CHECK) write_report(task, task->message);
         }
+    } else if (task->command == LOAD_VERSIONS) {
+        unsigned page=task->versions->next_page ? task->versions->next_page : 1;
+        task->ok=store_versions(task->current,task->app,task->versions,page,&task->cancel,task->message);
     } else if (task->command == CYCLE_SOURCE) {
         unsigned index=(unsigned)(task->app-task->current->apps);
         task->ok=store_clone(task->result,task->current) && store_cycle_source(task->result,index);
@@ -160,8 +165,12 @@ void iz_store_run_task(void *context) {
         task->result_ready = task->ok;
         network_status(task);
     } else {
-        if (task->command == INSTALL || task->command == UPDATE_STORE)
-            task->ok = store_install(task->current, task->app, (Progress){.report = progress, .context = task, .cancel = &task->cancel}, task->message);
+        Progress transfer={.report=progress, .context=task, .cancel=&task->cancel};
+        if (task->command == INSTALL)
+            task->ok = store_install_release(task->current,task->app,task->selection.count ? &task->selection : NULL,
+                                             transfer,task->message);
+        else if (task->command == UPDATE_STORE)
+            task->ok = store_install(task->current,task->app,transfer,task->message);
         else task->ok = store_remove(task->current, task->app, task->message);
         if (!store_clone(task->result, task->current)) {
                 task->ok = false; snprintf(task->message, sizeof task->message, "Not enough memory for catalog.");
@@ -190,10 +199,18 @@ static bool start_task_for_app(Task *task, Thread *thread, View *view, const Sto
     task->message[0] = 0;
     task->settings = view->settings;
     task->app = app;
+    task->versions = &view->versions;
+    task->selection.count=0;
+    if (command==INSTALL) {
+        /* Queue rows can move while the worker is running. */
+        int row=install_queue_active(&view->downloads);
+        if (row>=0) task->selection=view->downloads.jobs[row].selection;
+    }
     atomic_store(&task->done, false);
     atomic_store(&task->cancel, false);
-    view->installing_zip = command == INSTALL && task->app && task->app->package.kind == PACKAGE_ZIP_NRO;
-    view->local_zip = view->installing_zip && !task->app->package.release_url[0];
+    const Package *install=command==INSTALL ? (task->selection.count ? &task->selection : &app->package) : NULL;
+    view->installing_zip = install && install->kind==PACKAGE_ZIP_NRO;
+    view->local_zip = view->installing_zip && !install->release_url[0];
     view->cancellable = command==INSTALL ||
                         (command==UPDATE_STORE && task->app && task->app->package.release_url[0]);
     snprintf(view->download_title, sizeof view->download_title, "%s", view->cancellable ? task->app->package.title : "");
@@ -209,6 +226,7 @@ static bool start_task_for_app(Task *task, Thread *thread, View *view, const Sto
     }
     if (command == AUTO_UPDATE_CHECK || command==BACKGROUND_CATALOGS) return R_SUCCEEDED(result);
     view->busy = R_SUCCEEDED(result);
+    view->versions_loading = view->busy && command==LOAD_VERSIONS;
     view->failure = R_FAILED(result);
     view->percent = 0;
     if (view->failure) snprintf(view->message, sizeof view->message, "Could not start SD operation (0x%08x).", result);
@@ -216,6 +234,7 @@ static bool start_task_for_app(Task *task, Thread *thread, View *view, const Sto
         command == REFRESH && store_enabled_online_catalogs(&view->settings) ? "Updating catalogs and thumbnails..." :
         command == OPEN_CATALOGS && store_enabled_online_catalogs(&view->settings) ? "Checking catalogs for updates..." :
         command == REFRESH || command == LOAD_CATALOG || command == OPEN_CATALOGS ? "Loading catalog..." :
+        command == LOAD_VERSIONS ? "Checking available versions..." :
         command == REMOVE ? "Removing the application..." :
         command == FETCH_LIST ? "Fetching catalogs and thumbnails..." :
         command == CHECK_STORE_UPDATE ? "Checking official Cheese release..." :
@@ -367,13 +386,13 @@ typedef struct Session {
     uint64_t held;
 } Session;
 
-static void enqueue_install(Session *session, const Store *store) {
+static void enqueue_install(Session *session, const Store *store, const Package *selection) {
     View *view=&session->view;
     if (!view->count) return;
     InstallQueue *queue=&view->downloads;
     bool first=install_queue_waiting(queue)==0 && install_queue_active(queue)<0;
     const App *app=&store->apps[view->visible[view->cursor]];
-    EnqueueResult result=install_queue_add(queue,app);
+    EnqueueResult result=install_queue_add(queue,app,selection);
     if (result==QUEUE_ADDED) {
         if (first) view_open_downloads(view);
         if (session->checking_catalog || session->checking_release)
@@ -471,7 +490,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     /* Keep a visible catalog immutable until the background worker finishes.
      * Dialogs keep their original app and an explicit action takes precedence. */
     if (session->checking_catalog && atomic_load(&task->done)) {
-        if (session->pending!=NO_JOB || install_queue_waiting(&view->downloads)) {
+        if (session->pending!=NO_JOB || view->versions_waiting || install_queue_waiting(&view->downloads)) {
             threadWaitForExit(&session->thread);
             threadClose(&session->thread);
             session->checking_catalog=false;
@@ -525,7 +544,20 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         if (task->command==INSTALL && finished>=0) {
             DownloadState state=task->ok ? DOWNLOAD_INSTALLED :
                 atomic_load(&task->cancel) ? DOWNLOAD_CANCELLED : DOWNLOAD_FAILED;
-            install_queue_finish(&view->downloads.jobs[finished],state,task->message);
+            Download *job=&view->downloads.jobs[finished];
+            if (task->ok && changed && job->latest) {
+                const App *installed=&store->apps[task->app-task->current->apps];
+                if (installed->installed_version[0]) {
+                    strcpy(job->version,installed->installed_version);
+                    job->latest=false;
+                }
+            }
+            install_queue_finish(job,state,task->message);
+        }
+        if (task->command==LOAD_VERSIONS) {
+            view->versions_loading=false;
+            if (!task->ok || atomic_load(&task->cancel)) view->screen=DETAILS;
+            else if (view->version_row>=view->versions.count) view->version_row=view->versions.count-1;
         }
         view->busy = false;
         view->failure = !task->ok && !atomic_load(&task->cancel);
@@ -542,8 +574,9 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                 view->catalog_row = view->settings.count;
         }
         view_filter(view, store);
-        if (!view_focus_app(view,store,selected_id) && (view->screen == DETAILS || view->screen == REPOSITORY))
-            view->screen = CATALOG;
+        if (!view_focus_app(view,store,selected_id) && (view->screen==DETAILS || view->screen==REPOSITORY ||
+            view->screen==VERSIONS || view->screen==CONFIRM_VERSION)) view->screen=CATALOG;
+        if (view->screen!=VERSIONS) view->versions_waiting=false;
         if (task->command == CHECK_NETWORK || task->command == FETCH_LIST || task->command == CHECK_STORE_UPDATE ||
             task->command == STARTUP_CHECK || task->command == UPDATE_STORE) {
             view->screen = SETTINGS_RESULT;
@@ -582,8 +615,13 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     if (view->busy && percent != view->percent) { view->percent = percent; session->dirty = true; }
     Command command = view_input(view, store, pressed);
     if (touching && !session->touched && !pressed) command = view_touch(view, store, x, y);
-    if (command==INSTALL) {
-        enqueue_install(session,store);
+    if (command==INSTALL || command==INSTALL_VERSION) {
+        const Package *selection=command==INSTALL_VERSION ? &view->versions.items[view->version_row].package : NULL;
+        enqueue_install(session,store,selection);
+        command=NO_JOB;
+    } else if (command==LOAD_VERSIONS) {
+        view->versions_waiting=true;
+        if (session->checking_release || session->checking_catalog) atomic_store(&task->cancel,true);
         command=NO_JOB;
     } else if (command==REMOVE_QUEUED_DOWNLOAD) {
         install_queue_finish(&view->downloads.jobs[view->download_row],DOWNLOAD_CANCELLED,"Removed from queue.");
@@ -624,8 +662,17 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     }
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
     session->touched = touching;
+    /* Use the same network worker for release lists and installs. An open
+     * picker may query GitHub between jobs without cancelling the current one. */
+    if (view->versions_waiting && !view->busy && !session->checking_release && !session->checking_catalog) {
+        view->versions_waiting=false;
+        if (!start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],LOAD_VERSIONS))
+            view->screen=DETAILS;
+        session->dirty=true;
+    }
     start_queued_install(session,store);
-    if (!view->busy && !session->checking_release && !session->checking_catalog) {
+    if (!view->busy && !session->checking_release && !session->checking_catalog &&
+        view->screen!=VERSIONS && view->screen!=CONFIRM_VERSION) {
         Store *next=&catalogs[session->active ^ 1u];
         if (view->refresh_queued) {
             view->refresh_queued = false;
@@ -658,6 +705,7 @@ static void close_session(Session *session) {
         session->view.busy = false;
     }
     for (unsigned i = 0; i < 2; ++i) store_clear(&session->catalogs[i]);
+    store_versions_clear(&session->view.versions);
     free(session->view.visible); session->view.visible = NULL; session->view.visible_capacity = 0;
 }
 

@@ -88,7 +88,7 @@ bool github_release_url(const char *url, const char *extension) {
            !strcasecmp(suffix, ".izdata") || !strcasecmp(suffix, ".zip");
 }
 
-typedef enum { RELEASE_GET, RELEASE_HEAD, CATALOG_GET, UPDATE_GET } Request;
+typedef enum { RELEASE_GET, RELEASE_HEAD, CATALOG_GET, UPDATE_GET, VERSIONS_GET } Request;
 static const char update_api[] = "https://api.github.com/repos/byizmysh/iz2s-cheese/releases/latest";
 
 static const char *target(const char *url, Request request, char host[64], char port[6], bool *encrypted) {
@@ -106,6 +106,8 @@ static const char *target(const char *url, Request request, char host[64], char 
         if (colon) return NULL;
         if (request == UPDATE_GET) {
             if (strcmp(url, update_api)) return NULL;
+        } else if (request == VERSIONS_GET) {
+            if (strcmp(host,"api.github.com")) return NULL;
         } else if (request == CATALOG_GET) {
             if (strcmp(host, "raw.githubusercontent.com")) return NULL;
         } else if (strcmp(host, "github.com") && strcmp(host, "release-assets.githubusercontent.com") &&
@@ -271,7 +273,8 @@ static bool tls_handshake(Tls *tls, const char *host, char out[DOWNLOAD_MESSAGE]
     SSL_CTX_set_verify(tls->context, SSL_VERIFY_PEER, NULL);
     tls->connection = SSL_new(tls->context);
     return (tls->connection && SSL_set_fd(tls->connection, tls->fd) &&
-            SSL_set_tlsext_host_name(tls->connection, host) && SSL_set1_host(tls->connection, host) &&
+            SSL_set_tlsext_host_name(tls->connection, host) &&
+            X509_VERIFY_PARAM_set1_host(SSL_get0_param(tls->connection),host,0) &&
             SSL_connect(tls->connection) == 1) || error_message(out, "GitHub TLS handshake failed.");
 #endif
 }
@@ -428,10 +431,10 @@ static bool body(Reader *reader, const Response *response, uint64_t amount, bool
 static bool request_url(const char *url, Request mode, uint64_t size, DownloadSink sink, void *context,
                         const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
     if (cancel && atomic_load(cancel)) return error_message(out, "Download cancelled.");
-    bool catalog = mode == CATALOG_GET || mode == UPDATE_GET;
+    bool catalog = mode == CATALOG_GET || mode == UPDATE_GET || mode == VERSIONS_GET;
     bool site_probe = mode == RELEASE_HEAD && !url;
     if (site_probe) url = "https://github.com/";
-    if (!site_probe && (mode == UPDATE_GET ? strcmp(url, update_api) != 0 :
+    if (!site_probe && mode != VERSIONS_GET && (mode == UPDATE_GET ? strcmp(url, update_api) != 0 :
         catalog ? !catalog_url(url) : !github_release_url(url, NULL)))
         return error_message(out, catalog ? "Use raw GitHub HTTPS or a private LAN HTTP URL." :
                                              "Use a direct GitHub release asset link.");
@@ -506,7 +509,7 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
         } else if (response.status == 404)
             error_message(out, catalog ? "Catalog or release metadata not found (HTTP 404)." :
                                          "Release file not found (HTTP 404). Refresh the catalog and retry.");
-        else if (response.status == 429 || (mode == UPDATE_GET && response.status == 403))
+        else if (response.status == 429 || ((mode == UPDATE_GET || mode == VERSIONS_GET) && response.status == 403))
             error_message(out, "GitHub limited the request. Try again later.");
         else if (response.encoded)
             error_message(out, "The server sent an unsupported content encoding.");
@@ -537,4 +540,17 @@ bool catalog_download(const char *url, uint64_t limit, DownloadSink sink, void *
 
 bool github_latest_release(DownloadSink sink, void *context, const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
     return request_url(update_api, UPDATE_GET, 64u * 1024u, sink, context, cancel, out);
+}
+
+bool github_app_releases(const char *asset, unsigned page, DownloadSink sink, void *context,
+                         const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    if (!github_release_url(asset,NULL)) return error_message(out,"No GitHub release for this entry.");
+    const char *repo = asset + strlen("https://github.com/");
+    const char *end = strstr(repo,"/releases/download/");
+    char path[80], url[RELEASE_URL_MAX];
+    if (page) snprintf(path,sizeof path,"releases?per_page=%u&page=%u",RELEASE_PAGE_SIZE,page);
+    else strcpy(path,"releases/latest");
+    int length = snprintf(url,sizeof url,"https://api.github.com/repos/%.*s/%s",(int)(end-repo),repo,path);
+    if (length < 0 || length >= (int)sizeof url) return error_message(out,"Repository URL is too long.");
+    return request_url(url,VERSIONS_GET,RELEASE_PAGE_BYTES,sink,context,cancel,out);
 }

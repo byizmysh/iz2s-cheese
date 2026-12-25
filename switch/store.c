@@ -341,7 +341,9 @@ static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool r
                 return catalog_error_at(out,number,"ZIP packages require IZSTORE4.");
             for (unsigned i = 0; i < *count; ++i)
                 if (!strcmp(apps[i].package.id, app->package.id) &&
-                    (!variants || apps[i].package.kind == app->package.kind ||
+                    (!variants || (apps[i].package.kind == app->package.kind &&
+                     (!zip_catalog || !strcmp(apps[i].package.version,app->package.version) ||
+                      !strcmp(app->package.id,"iz2s-cheese"))) ||
                      apps[i].package.kind == PACKAGE_IZM_NRO || app->package.kind == PACKAGE_IZM_NRO))
                     return catalog_error_at(out,number,"Duplicate app ID and build type.");
             ++*count;
@@ -797,11 +799,8 @@ static bool numeric_version(const char *v) {
     return n && !v[n] && v[0] != '.' && v[n-1] != '.' && !strstr(v, "..");
 }
 
-/* Numeric components are compared as digit strings so even long tags cannot overflow. */
-static InstallState compare_versions(const char *installed, const char *catalog) {
-    if (*installed == 'v' || *installed == 'V') ++installed;
-    if (*catalog == 'v' || *catalog == 'V') ++catalog;
-    if (!numeric_version(installed) || !numeric_version(catalog)) return DIFFERENT_BUILD;
+/* Compare numeric components without converting potentially long tags to integers. */
+static InstallState compare_numbers(const char *installed, const char *catalog) {
     while (*installed || *catalog) {
         while (*installed == '0') ++installed;
         while (*catalog == '0') ++catalog;
@@ -815,6 +814,26 @@ static InstallState compare_versions(const char *installed, const char *catalog)
         if (*catalog) ++catalog;
     }
     return DIFFERENT_BUILD;
+}
+
+/* Keep named channels separate. A numbered build can use 1.0-12 or
+ * 1.0.0-switch2-12. An arbitrary tag such as beta requires a manual choice. */
+static InstallState compare_versions(const char *installed, const char *catalog) {
+    if (*installed == 'v' || *installed == 'V') ++installed;
+    if (*catalog == 'v' || *catalog == 'V') ++catalog;
+    if (numeric_version(installed) && numeric_version(catalog)) return compare_numbers(installed,catalog);
+    const char *a=strrchr(installed,'-'), *b=strrchr(catalog,'-');
+    if (!a || !b || !numeric_version(a+1) || !numeric_version(b+1)) return DIFFERENT_BUILD;
+    size_t left=strspn(installed,"0123456789."), right=strspn(catalog,"0123456789.");
+    size_t suffix=(size_t)(a-installed)-left;
+    if (left>=24 || right>=24 || suffix!=(size_t)(b-catalog)-right ||
+        memcmp(installed+left,catalog+right,suffix)) return DIFFERENT_BUILD;
+    char old[24]={0}, next[24]={0};
+    memcpy(old,installed,left);
+    memcpy(next,catalog,right);
+    if (!numeric_version(old) || !numeric_version(next)) return DIFFERENT_BUILD;
+    InstallState major=compare_numbers(old,next);
+    return major==DIFFERENT_BUILD ? compare_numbers(a+1,b+1) : major;
 }
 
 static InstallState compare_builds(const Package *previous, const Package *candidate) {
@@ -1001,13 +1020,15 @@ static bool json_text(Json value, char *out, size_t capacity) {
     memcpy(out, value.begin + 1, bytes); out[bytes] = 0; return true;
 }
 
-typedef struct { char *data; size_t bytes; } ReleaseBuffer;
+typedef struct { char *data; size_t bytes, capacity; } ReleaseBuffer;
 static bool release_sink(void *context, const void *bytes, size_t count) {
     ReleaseBuffer *buffer = context;
-    if (count > 64u * 1024u - buffer->bytes) return false;
+    if (count > buffer->capacity - buffer->bytes) return false;
     memcpy(buffer->data + buffer->bytes, bytes, count); buffer->bytes += count;
     return true;
 }
+
+#include "versions.inc"
 
 static bool release_package(Json release, Package *package) {
     char tag[32]; unsigned version[3];
@@ -1103,7 +1124,7 @@ bool store_show_update(Store *store, const App *update) {
 }
 
 bool store_check_update(Store *store, const atomic_bool *cancel, char out[STORE_MESSAGE]) {
-    ReleaseBuffer buffer = {.data = malloc(64u * 1024u + 1)};
+    ReleaseBuffer buffer = {.data = malloc(64u * 1024u + 1), .capacity = 64u * 1024u};
     if (!buffer.data) return message(out, "Not enough memory to check updates.");
     bool ok = github_latest_release(release_sink, &buffer, cancel, out);
     App update = {0};
@@ -1669,7 +1690,7 @@ static bool prefer_variant(const Store *store, const Package *existing, const Pa
         char old_repo[RELEASE_URL_MAX], new_repo[RELEASE_URL_MAX];
         store_repository(existing,old_repo);
         store_repository(candidate,new_repo);
-        return old_repo[0] && !strcasecmp(old_repo,new_repo) &&
+        return !strcasecmp(old_repo,new_repo) &&
                compare_versions(existing->version,candidate->version)==UPDATE_AVAILABLE;
     }
     if (existing->kind == PACKAGE_ZIP_NRO && candidate->kind == PACKAGE_NRO) return true;
@@ -1707,8 +1728,17 @@ static bool add_alternative(Store *store, const App *candidate, unsigned origin)
 
 static bool source_alternative(const Store *store, unsigned slot, unsigned other) {
     const App *app=&store->apps[slot], *candidate=&store->alternatives[other];
-    return app->package.kind==candidate->package.kind &&
-           app->catalog!=candidate->catalog && !strcmp(app->package.id,candidate->package.id);
+    if (app->package.kind!=candidate->package.kind || app->catalog==candidate->catalog ||
+        strcmp(app->package.id,candidate->package.id)) return false;
+    /* A source can contribute several versions. Y should visit it just once. */
+    for (unsigned i=0;i<store->alternative_count;++i) {
+        const App *sibling=&store->alternatives[i];
+        if (i==other || sibling->catalog!=candidate->catalog ||
+            sibling->package.kind!=candidate->package.kind || strcmp(sibling->package.id,candidate->package.id)) continue;
+        InstallState order=compare_versions(candidate->package.version,sibling->package.version);
+        if (order==UPDATE_AVAILABLE || (order==DIFFERENT_BUILD && i<other)) return false;
+    }
+    return true;
 }
 
 unsigned store_source_count(const Store *store, unsigned slot) {
@@ -1811,12 +1841,14 @@ static bool merge_catalog(Store *store, Store *feed, const char *url) {
         unsigned slot = 0;
         while (slot < store->count && strcmp(apps[slot].package.id, candidate->package.id)) ++slot;
         if (slot == store->count) ++store->count;
-        else if (!prefer_variant(store, &apps[slot].package, &candidate->package)) {
-            if (apps[slot].catalog!=origin && !is_store_entry(&candidate->package) &&
-                !add_alternative(store,candidate,origin)) return false;
-            continue;
-        } else if (apps[slot].catalog!=origin && !is_store_entry(&candidate->package) &&
-                   !add_alternative(store,&apps[slot],apps[slot].catalog)) return false;
+        else {
+            bool replace=prefer_variant(store,&apps[slot].package,&candidate->package);
+            bool retain=apps[slot].catalog!=origin || same_version_kind(apps[slot].package.kind,candidate->package.kind);
+            if (retain && !is_store_entry(&candidate->package) &&
+                !add_alternative(store,replace ? &apps[slot] : candidate,replace ? apps[slot].catalog : origin))
+                return false;
+            if (!replace) continue;
+        }
         apps[slot] = *candidate;
         apps[slot].catalog = origin;
         apps[slot].icon = (int)slot;
@@ -2170,7 +2202,8 @@ static void sync_installed_nro_icon(const Store *store, const Package *package, 
 }
 #endif
 
-bool store_install(const Store *store, const App *app, Progress progress, char out[STORE_MESSAGE]) {
+static bool install_package(const Store *store, const App *app, bool confirmed_version,
+                            Progress progress, char out[STORE_MESSAGE]) {
     if (app->receipt_only) return message(out,"Enable the original catalog to repair this application.");
     Package package = app->package;
     if (is_store_entry(&package)) {
@@ -2213,7 +2246,7 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
     if (!self && !exists && !saved_installation(store,directory,&package,active,&old))
         memset(&old,0,sizeof old);
     InstallState change = old.package.count && !self ? compare_builds(&old.package,&package) : NOT_INSTALLED;
-    if (change == NEWER_INSTALLED) return message(out, "A newer version is already installed.");
+    if (change == NEWER_INSTALLED && !confirmed_version) return message(out, "A newer version is already installed.");
 
     if (package.kind == PACKAGE_ZIP_NRO || old.package.kind == PACKAGE_ZIP_NRO ||
         named_nro(&package) || named_nro(&old.package)) {
@@ -2312,9 +2345,37 @@ bool store_install(const Store *store, const App *app, Progress progress, char o
 #endif
     const char *action = "Installed";
     if (change == UPDATE_AVAILABLE) action = "Updated to";
+    else if (change == NEWER_INSTALLED) action = "Rolled back to";
     else if (change == INSTALLED) action = "Restored";
     snprintf(out, STORE_MESSAGE, "%s %s", action, package.version);
     return true;
+}
+
+bool store_install(const Store *store, const App *app, Progress progress, char out[STORE_MESSAGE]) {
+    return install_package(store,app,false,progress,out);
+}
+
+bool store_install_release(const Store *store, const App *app, const Package *selection,
+                           Progress progress, char out[STORE_MESSAGE]) {
+    if (is_store_entry(&app->package) || app->receipt_only || app->state==EXTERNAL || app->state==UNAVAILABLE)
+        return message(out,"This installation cannot be managed from Versions.");
+    App target = *app;
+    bool fallback=false;
+    if (selection) {
+        if (strcmp(selection->id,app->package.id) || !same_version_kind(selection->kind,app->package.kind))
+            return message(out,"The selected release belongs to another app.");
+        target.package = *selection;
+    } else if (app->state==NOT_INSTALLED || app->state==UPDATE_AVAILABLE) {
+        fallback=!latest_package(&target.package,progress.cancel);
+    }
+    if (cancelled(progress)) return message(out,"Download cancelled.");
+    bool ok=install_package(store,&target,selection!=NULL,progress,out);
+    if (ok && fallback) {
+        size_t length=strlen(out);
+        snprintf(out+length,STORE_MESSAGE-length,"%s Used catalog version. GitHub check unavailable.",
+                 length && out[length-1]=='.' ? "" : ".");
+    }
+    return ok;
 }
 
 bool store_remove(const Store *store, const App *app, char out[STORE_MESSAGE]) {

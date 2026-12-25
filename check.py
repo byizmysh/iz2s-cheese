@@ -116,13 +116,32 @@ bool __wrap_catalog_download(const char *url, uint64_t limit, DownloadSink sink,
     return ok;
 }
 
+bool __wrap_github_app_releases(const char *asset, unsigned page, DownloadSink sink, void *context,
+                                const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
+    (void)asset;
+    char path[1024];
+    snprintf(path,sizeof path,"%s/page-%u.json",getenv("IZ_STORE_TEST_RELEASE"),page);
+    FILE *file=fopen(path,"rb");
+    if (!file) {
+        snprintf(out,DOWNLOAD_MESSAGE,"No release data.");
+        return false;
+    }
+    char data[1024];
+    size_t count;
+    bool ok=true;
+    while (ok && (count=fread(data,1,sizeof data,file)))
+        ok=(!cancel || !atomic_load(cancel)) && sink(context,data,count);
+    fclose(file);
+    return ok;
+}
+
 bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, void *context,
                             const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
-    const char release[] = "https://github.com/test/fixtures/releases/download/v1/";
+    const char release[] = "https://github.com/test/fixtures/releases/download/";
     if (strncmp(url, release, sizeof release - 1) || !github_release_url(url, NULL)) return false;
     char path[1024];
     int length = snprintf(path, sizeof path, "%s/%s", getenv("IZ_STORE_TEST_RELEASE"),
-                          url + sizeof release - 1);
+                          strrchr(url,'/')+1);
     if (length < 0 || (size_t)length >= sizeof path) return false;
     FILE *file = fopen(path, "rb");
     if (!file) {
@@ -200,7 +219,7 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
             *(['-DIZ_STORE_STANDALONE'] if standalone else []),
             '-I' + str(module / 'switch'), module / 'host-check.c', mock,
             *(module / 'switch' / name for name in ('store.c', 'ui.c', 'download.c', 'zip-reader.c', 'installed-artwork.c')),
-            '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-Wl,--wrap=statvfs', '-Wl,--wrap=opendir', '-lssl', '-lcrypto', '-o', binary,
+            '-Wl,--wrap=catalog_download', '-Wl,--wrap=github_download', '-Wl,--wrap=github_app_releases', '-Wl,--wrap=statvfs', '-Wl,--wrap=opendir', '-lssl', '-lcrypto', '-o', binary,
         ], check=True)
 
         def run(*args, code=0):
@@ -309,7 +328,10 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         source.write_text(updated_feed)
         artwork.write_bytes(updated_art)
         second_ids = [first_id, 'second-only']
-        second_source.write_text(updated_feed.replace('refresh-added', 'second-only').replace('99.0', '98.0'))
+        second_feed = updated_feed.replace('refresh-added', 'second-only').replace('99.0', '98.0')
+        # Older records from the same source belong to Versions, not Switch source.
+        second_feed = second_feed.removeprefix('IZSTORE2\n')
+        second_source.write_text('IZSTORE4\n' + second_feed.replace('98.0', '97.0') + second_feed)
         second_artwork.write_bytes(b'IZART1\n\x02' + b''.join(
             id.encode().ljust(48, b'\0') + b'\xa7' * (96 * 96 * 4) for id in second_ids))
         settings_file = cache.with_name('settings.txt')
@@ -322,6 +344,8 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert [(line[0], line[-1]) for line in merged] == [(first_id, '99.0'), ('refresh-added', '99.0'), ('second-only', '98.0')]
         assert run('artwork').strip() == '3'
         assert run('switch-source', first_id).strip() == '98.0'
+        assert [r.split('\t')[0] for r in run('versions', first_id).splitlines()] == ['99.0', '98.0', '97.0']
+        run('switch-source', 'second-only', code=3)
         settings_file.write_text(f'IZCATALOGS1\nonline\n1\t{second_url}\n1\t{url}\n')
         selected = next(line for line in run('list').splitlines() if line.startswith(first_id + '\t'))
         assert selected.endswith('\t99.0')
@@ -488,6 +512,9 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
             assert not run('updates') and nro_path.read_bytes() == payload
         assert 'Removed' in run('remove', 'test-nro')
 
+        runpy.run_path(str(module / 'tests/app_versions.py'))['verify'](
+            run, source, release, url, bytes(payload), install_root, standalone)
+
         runpy.run_path(str(module / 'tests/zip_install_cases.py'))['verify'](
             run, source, release, url, bytes(payload), install_root, standalone, cache.parent)
 
@@ -537,4 +564,4 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert not launcher.exists() and not list(app_dir.glob('*.izdata'))
 
 
-print('Verified catalog migration, redirects, thumbnails, IZA rollback, direct NRO priority and ZIP resource install/update/rollback/removal in both editions.')
+print('Verified catalog migration, redirects, thumbnails, version selection, NRO/ZIP rollback, IZA rollback, direct NRO priority and ZIP resource install/update/rollback/removal in both editions.')

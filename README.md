@@ -32,7 +32,7 @@ Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/d
 
 Cheese checks its official GitHub release on startup when it runs from the standard SD path. When an update is available, it appears under **Updates**. You can also check from **Settings → Check for Cheese updates**. To move from 0.9.6 or earlier to a `1.0-N` build, replace the NRO at its existing path once.
 
-Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserve the NRO filename and install matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
+Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserves the NRO filename and installs matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs
 
@@ -50,7 +50,17 @@ The NRO release shows one card for each app with a compatible NRO or ZIP build.
 
 For a local catalog, place `catalog.tsv` and `artwork.bin` in `/switch/iz2s-cheese/catalog/`. Enable **SD card** under **Catalogs**. A local catalog already on the card is opened automatically on a clean start.
 
-Open an app and choose **Install** to download and install it. **Updates** shows changes for apps installed through Cheese. For numbered releases, the update button shows both versions and Cheese blocks downgrades. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review the installed and catalog versions before choosing **Switch build**. **Installed** also shows apps managed by Cheese whose catalog has been disabled or removed. If a ZIP executable or resource is missing, open its card and choose **Repair**. Keep the original catalog enabled to download the package again. Apps installed manually can be updated through their original installer.
+## Install or switch versions
+
+Open an app and press **A** to install or update it. For GitHub downloads, Cheese checks the publisher's latest stable release when the job starts. It uses a newer numbered release if the asset matches the catalog build and has a published SHA-256 digest. If the check fails, Cheese uses the catalog version and reports this in **Downloads**. Normal updates never roll back a numbered version.
+
+To choose a specific version, open the app and press **ZR** or tap **Versions**. The list shows the installed version, source, size and release type. Use **Up/Down** to select a row, **L/R** to turn pages and **Load more releases** to fetch older releases. You can also choose **Check versions** on an installed app, even if the catalog shows no update.
+
+Press **A** to review the change and **A** again to confirm, or **B** to cancel. **Roll back** shows the current and target versions. Back up important saves first, as older apps may use different save formats. The queue keeps your selection for this job only. A later normal update uses the latest compatible release again.
+
+Cheese shows versions listed in the catalog and matching assets from the same GitHub repository. Pre-releases from GitHub require manual selection. Missing checksums, different editions or renamed files can limit the list. A ZIP must contain the NRO at the expected path. If GitHub is unavailable, catalog entries remain selectable. The built-in Cheese updater and manual installations use their own update procedures.
+
+**Updates** shows catalog changes for apps installed through Cheese. A changed file with the same version or a tag such as `beta` is marked **Different build**. Review both versions before choosing **Switch build**. **Installed** also lists managed apps whose catalog has been disabled or removed. To **Repair** a missing executable or resource, enable the original catalog.
 
 ## Queue downloads
 

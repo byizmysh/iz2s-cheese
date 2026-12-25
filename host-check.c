@@ -166,7 +166,40 @@ int main(int argc, char **argv) {
     if (!strcmp(command,"picture")) return argc == 6 ? picture(argv[4],argv[5],&view) : 2;
     const App *app = &store.apps[view.visible[view.cursor]];
     bool result;
-    if (!strcmp(command,"install") || !strcmp(command,"raw-install")) {
+    if (!strcmp(command,"versions") || !strcmp(command,"install-version")) {
+        bool listing=!strcmp(command,"versions");
+        if ((!listing && argc!=5) || view_input(&view,&store,BTN_ZR)!=LOAD_VERSIONS) return 3;
+        unsigned page=1;
+        do {
+            if (!store_versions(&store,app,&view.versions,page,NULL,message)) {
+                puts(message);
+                return 1;
+            }
+            if (view.versions.notice[0]) fprintf(stderr,"%s\n",view.versions.notice);
+            if (view.versions.next_page<=page) break;
+            page=view.versions.next_page;
+        } while (page);
+        const Package *selected=NULL;
+        for (unsigned i=0;i<view.versions.count;++i) {
+            const AppVersion *row=&view.versions.items[i];
+            if (listing) printf("%s\t%s\t%s\n",row->package.version,row->preview?"preview":"stable",row->package.release_url);
+            else if (!strcmp(argv[4],row->package.version)) {
+                selected=&row->package;
+                view.version_row=i;
+                break;
+            }
+        }
+        if (listing) { store_versions_clear(&view.versions); return 0; }
+        if (!selected || view_input(&view,&store,BTN_A)!=NO_JOB || view.screen!=CONFIRM_VERSION ||
+            view_input(&view,&store,BTN_B)!=NO_JOB || view.screen!=VERSIONS ||
+            view_input(&view,&store,BTN_A)!=NO_JOB || view_input(&view,&store,BTN_A)!=INSTALL_VERSION ||
+            install_queue_add(&view.downloads,app,selected)!=QUEUE_ADDED) return 3;
+        store_versions_clear(&view.versions);
+        unsigned slot;
+        int job=install_queue_take(&view.downloads,&store,&slot);
+        if (job<0 || &store.apps[slot]!=app) return 3;
+        result=store_install_release(&store,app,&view.downloads.jobs[job].selection,(Progress){0},message);
+    } else if (!strcmp(command,"install") || !strcmp(command,"raw-install")) {
         if (strcmp(command,"raw-install")) {
             Command action = view_input(&view,&store,BTN_A);
             if (app->package.kind == PACKAGE_IZM) {
@@ -181,7 +214,8 @@ int main(int argc, char **argv) {
         Progress progress = {0};
         if (getenv("IZ_STORE_TEST_CANCEL_UNPACK"))
             progress = (Progress){cancel_extraction,&stop,&stop};
-        result = store_install(&store,app,progress,message);
+        result = !strcmp(command,"install") ? store_install_release(&store,app,NULL,progress,message)
+                                             : store_install(&store,app,progress,message);
     } else if (!strcmp(command,"remove") || !strcmp(command,"raw-remove")) {
         if (strcmp(command,"raw-remove")) {
             view_input(&view,&store,BTN_X);

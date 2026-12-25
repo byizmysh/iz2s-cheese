@@ -249,7 +249,8 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
         if (sd && !strchr(relative,'/')) continue;
         bool main = !strcmp(name,p->zip_member);
         if (main) {
-            if (stat.m_is_directory || stat.m_uncomp_size != p->files[0].bytes)
+            if (stat.m_is_directory || !stat.m_uncomp_size ||
+                (p->files[0].bytes && stat.m_uncomp_size != p->files[0].bytes))
                 return fail(out,"The NRO size does not match the catalog.");
             ++launchers;
         }

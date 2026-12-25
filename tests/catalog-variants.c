@@ -110,8 +110,13 @@ int main(int argc,char **argv) {
         assert(view.count==4);
 #endif
         unsigned all = view.count;
+        assert(store_is_rollback("v1.0-12","1.0-9"));
+        assert(store_is_rollback("1.0.1-switch2-12","1.0.1-switch2-9"));
+        assert(!store_is_rollback("1.0.1-switch2-12","1.0.1-switch1-9"));
+        assert(!store_is_rollback("1.0-beta","0.9-beta"));
         assert(view_focus_app(&view,&store,"iz2s-cheese"));
         assert(view_input(&view,&store,BTN_A) == NO_JOB && view.screen == DETAILS);
+        assert(view_input(&view,&store,BTN_ZR)==NO_JOB && view.screen==DETAILS);
         assert(view_touch(&view,&store,600,570) == CHECK_STORE_UPDATE);
         view.screen = SETTINGS_RESULT;
         assert(view_input(&view,&store,BTN_B) == NO_JOB && view.screen == DETAILS);
@@ -141,6 +146,19 @@ int main(int argc,char **argv) {
         swap = store.apps[0]; store.apps[0] = store.apps[1]; store.apps[1] = swap;
         view_filter(&view,&store);
         assert(view_focus_app(&view,&store,"dual") && !strcmp(store.apps[view.visible[view.cursor]].package.id,"dual"));
+        assert(view_input(&view,&store,BTN_A)==NO_JOB && view.screen==DETAILS);
+        assert(view_touch(&view,&store,1000,435)==LOAD_VERSIONS && view.screen==VERSIONS);
+        view.versions_loading=true;
+        assert(view_touch(&view,&store,356,335)==CANCEL_DOWNLOAD);
+        view.versions_loading=false;
+        AppVersion entry={.package=store.apps[view.visible[view.cursor]].package,.catalog=true};
+        view.versions=(VersionList){.items=&entry,.count=1};
+        assert(view_touch(&view,&store,470,175)==NO_JOB && view.screen==CONFIRM_VERSION);
+        assert(view_touch(&view,&store,660,410)==NO_JOB && view.screen==VERSIONS);
+        assert(view_touch(&view,&store,470,175)==NO_JOB && view.screen==CONFIRM_VERSION);
+        assert(view_touch(&view,&store,360,410)==INSTALL_VERSION && view.screen==DETAILS);
+        view.versions=(VersionList){0};
+        assert(view_input(&view,&store,BTN_B)==NO_JOB && view.screen==CATALOG);
         view.busy = view.cancellable = true;
         strcpy(view.download_title,"Example");
         assert(view_touch(&view,&store,670,475) == NO_JOB && view.minimized);

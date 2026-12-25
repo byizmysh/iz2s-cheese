@@ -51,6 +51,10 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         assert len(run('list').splitlines()) == 1
         assert 'Installed 2' in run('install', 'demo')
         assert active.read_bytes() == exe2 and not (live / 'prefs.cfg').exists()
+        assert 'Rolled back to 1' in run('install-version', 'demo', '1')
+        assert active.read_bytes() == nro and (live / 'prefs.cfg').read_bytes() == b'original'
+        assert 'Updated to 2' in run('install', 'demo')
+        assert active.read_bytes() == exe2 and not (live / 'prefs.cfg').exists()
         run('remove', 'demo')
 
     # Preference also holds when direct NRO and ZIP come from different sources.

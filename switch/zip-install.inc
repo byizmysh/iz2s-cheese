@@ -8,7 +8,7 @@ typedef struct {
     FILE *plan;
     unsigned changes, preserved;
     Resources before, after;
-    const PackageFile *executable;
+    PackageFile *executable;
     Progress progress;
 } Bundle;
 
@@ -219,8 +219,12 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
     }
     if (entry->launcher) {
         /* Validate and queue the NRO last, after all resources are ready. */
-        const PackageFile *file=b->executable;
-        if (strcmp(digest,file->digest)) return message(out,"The extracted NRO failed its SHA-256 check.");
+        PackageFile *file=b->executable;
+        if (!file->bytes && !file->digest[0]) {
+            /* Only a GitHub release with a verified ZIP can omit the inner hash. */
+            file->bytes=entry->bytes;
+            strcpy(file->digest,digest);
+        } else if (strcmp(digest,file->digest)) return message(out,"The extracted NRO failed its SHA-256 check.");
         char launcher[STORE_PATH];
         return path(launcher,"%s/.izstore-zip.launcher",b->live) && rename(scratch,launcher)==0;
     }
@@ -341,7 +345,8 @@ static bool bundle_apply(const Store *store, Package *p, const Package *previous
     if (remove) snprintf(out,STORE_MESSAGE,"Removed. Saved data is still on SD.");
     else {
         InstallState change=previous->count ? compare_builds(previous,p) : NOT_INSTALLED;
-        const char *action=change==UPDATE_AVAILABLE ? "Updated to" : change==INSTALLED ? "Restored" : "Installed";
+        const char *action=change==UPDATE_AVAILABLE ? "Updated to" : change==NEWER_INSTALLED ? "Rolled back to" :
+                           change==INSTALLED ? "Restored" : "Installed";
         if (b.preserved)
             snprintf(out,STORE_MESSAGE,"%s %s. Kept %u existing %s.",action,p->version,b.preserved,
                      b.preserved==1 ? "file" : "files");

@@ -26,7 +26,7 @@ unsigned install_queue_waiting(const InstallQueue *queue) {
     return waiting;
 }
 
-EnqueueResult install_queue_add(InstallQueue *queue, const App *app) {
+EnqueueResult install_queue_add(InstallQueue *queue, const App *app, const Package *selection) {
     const Package *package=&app->package;
     if (install_queue_contains(queue,package->id)) return QUEUE_DUPLICATE;
     if (queue->count==INSTALL_QUEUE_CAPACITY) {
@@ -40,6 +40,8 @@ EnqueueResult install_queue_add(InstallQueue *queue, const App *app) {
     *job=(Download){.kind=package->kind,.state=DOWNLOAD_WAITING};
     strcpy(job->id,package->id);
     strcpy(job->title,package->title);
+    if (selection) job->selection=*selection;
+    else job->latest=package->release_url[0] && (app->state==NOT_INSTALLED || app->state==UPDATE_AVAILABLE);
     strcpy(job->version,package->version);
     strcpy(job->digest,package->files[0].digest);
     strcpy(job->zip_digest,package->zip_digest);
@@ -329,10 +331,12 @@ static const char *state_name(const App *app) {
 static const char *primary(const App *app) {
     if (!strcmp(app->package.id, "iz2s-cheese")) return "Check for update";
     if (app->receipt_only) return NULL;
-    if (app->state == NOT_INSTALLED) return "Install";
+    if (app->state == NOT_INSTALLED) return app->package.release_url[0] ? "Install latest" : "Install";
     if (app->state == UPDATE_AVAILABLE) return "Update";
     if (app->state == DIFFERENT_BUILD) return "Switch build";
     if (app->state == REPAIR_AVAILABLE) return "Repair";
+    if ((app->state==INSTALLED || app->state==NEWER_INSTALLED) && app->package.release_url[0] &&
+        app->package.kind!=PACKAGE_IZM_NRO) return "Check versions";
     return NULL;
 }
 
@@ -349,6 +353,7 @@ static const char *detail_action(const App *app, const View *view) {
     if (!queue_engaged(view)) return view->busy ? NULL : action;
     if (!action || !strcmp(app->package.id,"iz2s-cheese") ||
         install_queue_contains(&view->downloads,app->package.id)) return NULL;
+    if (app->state==INSTALLED || app->state==NEWER_INSTALLED) return action;
     return "Add to queue";
 }
 
@@ -519,7 +524,7 @@ static void update_button(Canvas *canvas, int x, int y, int width, const App *ap
         return;
     }
     snprintf(from,sizeof from,"Update %s",app->installed_version);
-    snprintf(to,sizeof to,"to %s",app->package.version);
+    snprintf(to,sizeof to,"to %s",app->package.release_url[0] ? "latest" : app->package.version);
     snprintf(caption,sizeof caption,"%s %s",from,to);
     if (text_width(canvas,NORMAL,caption) <= width-61)
         action_button(canvas,x,y,width,"A",caption,true);
@@ -556,8 +561,19 @@ static void detail(Canvas *canvas, const Store *store, const App *app, const Vie
     }
     label(canvas,x,414,350,SMALL,dim,"Publisher");
     label(canvas,x,440,350,NORMAL,ink,app->package.author);
-    label(canvas,x+385,414,280,SMALL,dim,"Catalog version");
-    wrap(canvas,x+385,437,280,2,NORMAL,ink,app->package.version);
+    if (store_has_versions(store,app) && !install_queue_contains(&view->downloads,app->package.id)) {
+        rounded(canvas,900,409,300,67,12,edge,edge);
+        rounded(canvas,901,410,298,65,11,panel,bar);
+        label(canvas,916,415,220,SMALL,accent,"Versions");
+        char catalog[48];
+        snprintf(catalog,sizeof catalog,"Catalog %s",app->package.version);
+        label(canvas,916,441,226,SMALL,ink,catalog);
+        rounded(canvas,1144,426,42,32,14,edge,edge);
+        label(canvas,1153,430,32,SMALL,accent,"ZR");
+    } else {
+        label(canvas,x+385,414,280,SMALL,dim,"Catalog version");
+        wrap(canvas,x+385,437,280,2,NORMAL,ink,app->package.version);
+    }
     if (app->installed_version[0]) {
         char installed[80];
         snprintf(installed,sizeof installed,"Installed %s",app->installed_version);
@@ -859,7 +875,9 @@ static void draw_downloads(Canvas *canvas, const View *view) {
         int y=DOWNLOAD_Y+(int)(i-start)*DOWNLOAD_STEP;
         bool selected=i==view->download_row;
         rounded(canvas,CARD_X,y,952,55,10,selected?bar:panel,selected?accent:bar);
-        label(canvas,CARD_X+18,y+11,528,NORMAL,ink,row->title);
+        label(canvas,CARD_X+18,y+11,352,NORMAL,ink,row->title);
+        const char *version=row->selection.count ? row->selection.version : row->latest ? "Latest" : row->version;
+        label(canvas,658,y+14,153,SMALL,muted,version);
         uint32_t color=row->state==DOWNLOAD_FAILED ? warning :
                        row->state==DOWNLOAD_INSTALLED ? success : accent;
         label(canvas,820,y+13,205,SMALL,color,download_status(row,view));
@@ -885,6 +903,110 @@ static void draw_downloads(Canvas *canvas, const View *view) {
         (job->state==DOWNLOAD_RUNNING && view->cancellable)))
         footer_key(canvas,490,"X",job->state==DOWNLOAD_WAITING ? "Remove job" : "Cancel download",false);
     footer_key(canvas,1071,"B",queue_engaged(view)?"Minimize":"Back",false);
+}
+
+enum { VERSION_ROWS=6, VERSION_Y=145, VERSION_STEP=61 };
+
+static unsigned version_rows(const VersionList *list) {
+    return list->count + (list->next_page!=0);
+}
+
+static void draw_versions(Canvas *canvas, const View *view, const App *app) {
+    const VersionList *list=&view->versions;
+    label(canvas,CARD_X,35,675,LARGE,ink,"Versions");
+    label(canvas,CARD_X,95,665,NORMAL,muted,app->package.title);
+    if (app->installed_version[0]) {
+        char installed[64];
+        snprintf(installed,sizeof installed,"Installed %s",app->installed_version);
+        label(canvas,938,95,288,SMALL,success,installed);
+    }
+    if (view->versions_waiting || view->versions_loading) {
+        label(canvas,CARD_X,234,930,MEDIUM,muted,view->versions_waiting ?
+              "Waiting for the current download to finish..." : "Checking available versions...");
+        action_button(canvas,CARD_X,323,210,"B","Cancel",false);
+        return;
+    }
+    if (view->screen==CONFIRM_VERSION) {
+        const Package *p=&list->items[view->version_row].package;
+        bool rollback=store_is_rollback(app->installed_version,p->version);
+        char prompt[128];
+        if (!strcmp(app->installed_version,p->version))
+            snprintf(prompt,sizeof prompt,"Reinstall version %s?",p->version);
+        else if (app->installed_version[0])
+            snprintf(prompt,sizeof prompt,"%s %s to %s?",rollback?"Roll back from":"Switch from",app->installed_version,p->version);
+        else snprintf(prompt,sizeof prompt,"Install version %s?",p->version);
+        rounded(canvas,CARD_X,172,952,300,16,panel,bar);
+        wrap(canvas,302,206,876,2,MEDIUM,ink,prompt);
+        if (p->kind==PACKAGE_IZM && !view->inside_iz2s)
+            wrap(canvas,302,299,865,2,NORMAL,muted,"This app requires the IZ2S runtime. Older releases may use a different save format.");
+        else if (app->installed_version[0])
+            wrap(canvas,302,299,865,2,NORMAL,muted,"This replaces the installed build. Older releases may use a different save format.");
+        action_button(canvas,302,392,280,"A",rollback?"Roll back":"Install",true);
+        action_button(canvas,606,392,202,"B","Cancel",false);
+        return;
+    }
+    unsigned start=view->version_row/VERSION_ROWS*VERSION_ROWS, count=version_rows(list);
+    for (unsigned row=start;row<count && row<start+VERSION_ROWS;++row) {
+        int y=VERSION_Y+(int)(row-start)*VERSION_STEP;
+        bool selected=row==view->version_row;
+        if (selected) {
+            rounded(canvas,CARD_X,y,952,53,10,accent,accent);
+            rounded(canvas,CARD_X+2,y+2,948,49,9,edge,panel);
+        } else rounded(canvas,CARD_X,y,952,53,10,panel,bar);
+        if (row==list->count) {
+            label(canvas,CARD_X+18,y+12,800,NORMAL,accent,list->notice[0]?"Retry GitHub":"Load more releases");
+            continue;
+        }
+        const AppVersion *item=&list->items[row];
+        const Package *p=&item->package;
+        label(canvas,CARD_X+18,y+12,320,NORMAL,ink,p->version);
+        label(canvas,614,y+15,145,SMALL,muted,item->catalog?"Catalog":"GitHub");
+        if (!strcmp(app->installed_version,p->version)) label(canvas,762,y+15,130,SMALL,success,"Installed");
+        if (item->preview) label(canvas,889,y+15,118,SMALL,warning,"Pre-release");
+        else if (!row) label(canvas,889,y+15,118,SMALL,accent,list->notice[0]?"Default":"Latest");
+        uint64_t bytes=p->kind==PACKAGE_ZIP_NRO ? p->zip_bytes : p->files[0].bytes;
+        for (unsigned i=1;i<p->count;++i) bytes+=p->files[i].bytes;
+        char size[48];
+        const char *format=p->kind==PACKAGE_ZIP_NRO ? "ZIP" : p->kind==PACKAGE_NRO ? "NRO" : "IZA";
+        snprintf(size,sizeof size,"%s   %.1f MiB",format,(double)bytes/1048576);
+        label(canvas,1020,y+15,184,SMALL,muted,size);
+    }
+    if (list->notice[0]) wrap(canvas,CARD_X,523,925,2,SMALL,muted,list->notice);
+    if (count>VERSION_ROWS) {
+        char page[40];
+        snprintf(page,sizeof page,"%u / %u",start/VERSION_ROWS+1,(count-1)/VERSION_ROWS+1);
+        label(canvas,644,596,122,SMALL,muted,page);
+    }
+    if (start) action_button(canvas,CARD_X,585,175,"L","Previous",false);
+    if (start+VERSION_ROWS<count) action_button(canvas,466,585,148,"R","Next",false);
+    action_button(canvas,777,585,221,"A",view->version_row==list->count?"Load":"Select",true);
+    action_button(canvas,1015,585,209,"B","Back",false);
+}
+
+static Command version_input(View *view, unsigned buttons) {
+    if (view->versions_loading) return (buttons&BTN_B) ? CANCEL_DOWNLOAD : NO_JOB;
+    if (buttons&BTN_B) {
+        view->versions_waiting=false;
+        view->screen=view->screen==CONFIRM_VERSION ? VERSIONS : DETAILS;
+        return NO_JOB;
+    }
+    if (view->versions_waiting) return NO_JOB;
+    if (view->screen==CONFIRM_VERSION) {
+        if (!(buttons&BTN_A)) return NO_JOB;
+        view->screen=DETAILS;
+        return INSTALL_VERSION;
+    }
+    unsigned row=view->version_row, count=version_rows(&view->versions);
+    if ((buttons&BTN_UP) && row) --view->version_row;
+    else if ((buttons&BTN_DOWN) && row+1<count) ++view->version_row;
+    else if ((buttons&BTN_L) && row>=VERSION_ROWS) view->version_row-=VERSION_ROWS;
+    else if ((buttons&BTN_R) && (row/VERSION_ROWS+1)*VERSION_ROWS<count)
+        view->version_row=(row/VERSION_ROWS+1)*VERSION_ROWS;
+    else if ((buttons&BTN_A) && row<count) {
+        if (row==view->versions.count) return LOAD_VERSIONS;
+        view->screen=CONFIRM_VERSION;
+    }
+    return NO_JOB;
 }
 
 void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
@@ -941,6 +1063,10 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
     }
     if (view->screen==DOWNLOADS) {
         draw_downloads(&canvas,view);
+        return;
+    }
+    if (view->screen==VERSIONS || view->screen==CONFIRM_VERSION) {
+        draw_versions(&canvas,view,&store->apps[view->visible[view->cursor]]);
         return;
     }
     const App *app = view->count ? &store->apps[view->visible[view->cursor]] : NULL;
@@ -1241,6 +1367,7 @@ static Command downloads_input(View *view, unsigned buttons) {
 
 Command view_input(View *view, const Store *store, unsigned buttons) {
     if (view->screen==DOWNLOADS) return downloads_input(view,buttons);
+    if (view->screen==VERSIONS || view->screen==CONFIRM_VERSION) return version_input(view,buttons);
     if (queue_engaged(view)) {
         if ((buttons & BTN_PLUS) ||
             ((buttons & BTN_B) && view->screen==CATALOG && !view->search[0])) {
@@ -1330,7 +1457,14 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
     if (view->screen == DETAILS) {
         const App *app = &store->apps[view->visible[view->cursor]];
         if (buttons & BTN_B) view->screen = CATALOG;
-        else if ((buttons & BTN_Y) && !view->busy &&
+        else if (((buttons & BTN_ZR) || ((buttons & BTN_A) &&
+                  (app->state==INSTALLED || app->state==NEWER_INSTALLED))) && store_has_versions(store,app) &&
+                 !install_queue_contains(&view->downloads,app->package.id)) {
+            store_versions_clear(&view->versions);
+            view->version_row=0;
+            view->screen=VERSIONS;
+            return LOAD_VERSIONS;
+        } else if ((buttons & BTN_Y) && !view->busy &&
                  store_source_count(store,view->visible[view->cursor])>1) return CYCLE_SOURCE;
         else if (buttons & BTN_R) {
             char url[RELEASE_URL_MAX];
@@ -1386,7 +1520,30 @@ static bool hit(int x, int y, int left, int top, int width, int height) {
     return x >= left && x < left+width && y >= top && y < top+height;
 }
 
+static Command version_touch(View *view, int x, int y) {
+    if (view->versions_waiting || view->versions_loading)
+        return hit(x,y,CARD_X,323,210,46) ? version_input(view,BTN_B) : NO_JOB;
+    if (view->screen==CONFIRM_VERSION) {
+        if (hit(x,y,302,392,280,46)) return version_input(view,BTN_A);
+        if (hit(x,y,606,392,202,46)) return version_input(view,BTN_B);
+        return NO_JOB;
+    }
+    if (hit(x,y,CARD_X,585,175,46)) return version_input(view,BTN_L);
+    if (hit(x,y,466,585,148,46)) return version_input(view,BTN_R);
+    if (hit(x,y,777,585,221,46)) return version_input(view,BTN_A);
+    if (hit(x,y,1015,585,209,46)) return version_input(view,BTN_B);
+    unsigned start=view->version_row/VERSION_ROWS*VERSION_ROWS;
+    for (unsigned i=0;i<VERSION_ROWS && start+i<version_rows(&view->versions);++i)
+        if (hit(x,y,CARD_X,VERSION_Y+(int)i*VERSION_STEP,952,53)) {
+            view->version_row=start+i;
+            return version_input(view,BTN_A);
+        }
+    return NO_JOB;
+}
+
 Command view_touch(View *view, const Store *store, int x, int y) {
+    if (view->screen==VERSIONS || view->screen==CONFIRM_VERSION)
+        return version_touch(view,x,y);
     if (view->screen==DOWNLOADS) {
         if (hit(x,y,1062,654,218,66)) return downloads_input(view,BTN_B);
         if (hit(x,y,479,654,420,66)) return downloads_input(view,BTN_X);
@@ -1464,6 +1621,7 @@ Command view_touch(View *view, const Store *store, int x, int y) {
     if (view->screen == DETAILS) {
         if (!view->busy && hit(x,y,400,654,175,66)) return view_input(view,store,BTN_PLUS);
         const App *app = &store->apps[view->visible[view->cursor]];
+        if (hit(x,y,900,409,300,67)) return view_input(view,store,BTN_ZR);
         if (hit(x,y,530,333,670,66)) return view_input(view,store,BTN_R);
         if (hit(x,y,575,654,223,66) || hit(x,y,530,513,670,32))
             return view_input(view,store,BTN_Y);

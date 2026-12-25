@@ -58,6 +58,17 @@ typedef struct {
 } App;
 
 typedef struct {
+    Package package;
+    bool preview, catalog;
+} AppVersion;
+
+typedef struct {
+    AppVersion *items;
+    unsigned count, next_page;
+    char notice[STORE_MESSAGE];
+} VersionList;
+
+typedef struct {
     char root[STORE_PATH];
     unsigned count;
     App *apps;
@@ -110,6 +121,13 @@ bool store_can_check_automatically(const Store *store);
 bool store_show_update(Store *store, const App *update);
 bool store_check_update(Store *store, const atomic_bool *cancel, char message[STORE_MESSAGE]);
 void store_refresh(const Store *store, App *app);
+bool store_has_versions(const Store *store, const App *app);
+void store_versions_clear(VersionList *list);
+bool store_versions(const Store *store, const App *app, VersionList *list, unsigned page,
+                    const atomic_bool *cancel, char message[STORE_MESSAGE]);
+bool store_is_rollback(const char *installed, const char *target);
+bool store_install_release(const Store *store, const App *app, const Package *selection,
+                           Progress progress, char message[STORE_MESSAGE]);
 void store_sync_icon(const Store *store, const App *app, const char *artwork);
 void store_sync_icon_pixels(const Store *store, const App *app, const void *rgba);
 bool store_read_installed_icon(const Store *store, const App *app, uint32_t *pixels);
