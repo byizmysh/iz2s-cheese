@@ -77,6 +77,7 @@ int install_queue_take(InstallQueue *queue, const Store *store, unsigned *slot) 
 }
 
 enum { DOWNLOAD_ROWS = 5, DOWNLOAD_Y = 150, DOWNLOAD_STEP = 65 };
+enum { FOOTER_BACK_X = 960, FOOTER_EXIT_X = 1170 };
 
 enum { FILTER_ALL, FILTER_INSTALLED, FILTER_UPDATES, FILTER_TOOLS,
     FILTER_MEDIA, FILTER_EMULATORS, FILTER_GAMES, FILTERS };
@@ -795,11 +796,15 @@ static void draw_github_mark(Canvas *canvas, int x, int y, uint32_t color) {
             over(&canvas->pixels[(px(y)+row)*canvas->stride+px(x)+col],color,github_mark[row][col]);
 }
 
-static void dialog(Canvas *canvas, const Store *store, const App *app, const View *view) {
+static void dim_screen(Canvas *canvas) {
     for (int y = 0; y < SCREEN_HEIGHT; ++y)
         for (int x = 0; x < SCREEN_WIDTH; ++x) {
             over(&canvas->pixels[y*canvas->stride+x],background,177);
         }
+}
+
+static void dialog(Canvas *canvas, const Store *store, const App *app, const View *view) {
+    dim_screen(canvas);
     if (view->screen == ABOUT) {
         rounded(canvas,220,114,840,472,16,panel,bar);
         label(canvas,252,140,760,LARGE,ink,"IZ2S Cheese");
@@ -858,8 +863,8 @@ static void dialog(Canvas *canvas, const Store *store, const App *app, const Vie
         label(canvas,935,310,119,LARGE,accent,progress);
         rectangle(canvas,230,374,820,12,edge);
         rectangle(canvas,230,374,(int)view->percent*820/100,12,success);
-        action_button(canvas,582,452,220,"Y","Minimize",false);
-        if (view->cancellable) action_button(canvas,830,452,220,"B","Cancel",false);
+        action_button(canvas,582,452,220,"B","Minimize",false);
+        if (view->cancellable) action_button(canvas,830,452,220,"X","Cancel",false);
         return;
     }
     rectangle(canvas,346,228,588,264,panel);
@@ -951,10 +956,11 @@ static void draw_downloads(Canvas *canvas, const View *view) {
     }
     rectangle(canvas,0,654,LAYOUT_WIDTH,LAYOUT_HEIGHT-654,bar);
     rectangle(canvas,0,654,LAYOUT_WIDTH,1,edge);
+    footer_key(canvas,FOOTER_EXIT_X,"+","Exit",false);
     if (job && (job->state==DOWNLOAD_WAITING ||
         (job->state==DOWNLOAD_RUNNING && view->cancellable)))
         footer_key(canvas,490,"X",job->state==DOWNLOAD_WAITING ? "Remove job" : "Cancel download",false);
-    footer_key(canvas,1071,"B",queue_engaged(view)?"Minimize":"Back",false);
+    footer_key(canvas,FOOTER_BACK_X,"B",queue_engaged(view)?"Minimize":"Back",false);
 }
 
 enum { VERSION_ROWS=6, VERSION_Y=145, VERSION_STEP=61 };
@@ -1135,7 +1141,7 @@ static void draw_brand(Canvas *canvas, int rail, bool compact) {
     rectangle(canvas,12+inset,100,rail-20-2*inset,1,edge);
 }
 
-void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
+static void draw_page(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
     Canvas canvas = {pixels,stride,art};
     for (int y = 0; y < SCREEN_HEIGHT; ++y) {
         uint32_t left = blend(0xff521a62,0xff392154,(unsigned)(255*y/SCREEN_HEIGHT));
@@ -1266,7 +1272,9 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         char percent[16];
         snprintf(percent,sizeof percent,"%u%%",view->percent);
         label(&canvas,1068,612,65,SMALL,muted,percent);
-        label(&canvas,1142,612,80,SMALL,accent,queue_engaged(view)?"+ Open":"Y Open");
+        const char *shortcut = !queue_engaged(view) ? "Y Open" :
+            view->screen==CATALOG && !view->search[0] ? "B Open" : "RS Open";
+        label(&canvas,1142,612,80,SMALL,accent,shortcut);
     }
     if (!view->busy && view->message[0] && view->screen != SETTINGS_RESULT) {
         if (view->failure)
@@ -1279,18 +1287,18 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
         dialog(&canvas,store,app,view);
         return;
     }
+    footer_key(&canvas,FOOTER_EXIT_X,"+","Exit",false);
     if (view->screen == CATALOG) {
         if (store->count) {
             footer_key(&canvas,27,"L / R","Categories",false);
-            footer_key(&canvas,264,"ZL",compact?"Expand":"Compact",false);
+            footer_key(&canvas,238,"ZL",compact?"Expand":"Compact",false);
         }
-        if (!view->busy || queue_engaged(view)) {
-            footer_key(&canvas,438,"Y",view->refresh_queued?"Check queued":"Check updates",false);
-            footer_key(&canvas,610,"+","Downloads",false);
-        } else footer_key(&canvas,438,"Y","Download",false);
+        if (!view->busy || queue_engaged(view))
+            footer_key(&canvas,414,"Y",view->refresh_queued?"Check queued":"Check updates",false);
+        else footer_key(&canvas,414,"Y","Download",false);
         if (view->count) footer_key(&canvas,778,"A","Details",true);
-        if (!queue_engaged(view)) footer_key(&canvas,916,"-","Settings",false);
-        footer_key(&canvas,1071,"B",view->search[0]?"Clear search":view->busy?"Downloads":"Exit",false);
+        if (!queue_engaged(view)) footer_key(&canvas,610,"-","Settings",false);
+        footer_key(&canvas,FOOTER_BACK_X,"B",view->search[0]?"Clear search":"Downloads",false);
     } else if (view->screen == CATALOG_SETTINGS) {
         if (view->settings.count < STORE_MAX_CATALOGS) footer_key(&canvas,272,"X","Add URL",false);
         if (view->catalog_row == view->settings.count) {
@@ -1303,25 +1311,39 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
             }
             footer_key(&canvas,826,"A",source->enabled ? "Disable" : "Enable",true);
         }
-        footer_key(&canvas,1071,"B",view->catalogs_dirty ? "Apply" : "Back",false);
+        footer_key(&canvas,FOOTER_BACK_X,"B",view->catalogs_dirty ? "Apply" : "Back",false);
     } else if (view->screen == SETTINGS) {
-        if (queue_engaged(view)) footer_key(&canvas,824,"+","Downloads",false);
-        else if (view->busy) footer_key(&canvas,824,"Y","Download",true);
+        if (queue_engaged(view)) footer_key(&canvas,780,"RS","Downloads",false);
+        else if (view->busy) footer_key(&canvas,780,"Y","Download",true);
         else footer_key(&canvas,824,"A","Select",true);
-        footer_key(&canvas,1071,"B","Back",false);
+        footer_key(&canvas,FOOTER_BACK_X,"B","Back",false);
     } else {
-        if (queue_engaged(view)) footer_key(&canvas,824,"+","Downloads",false);
-        else if (view->busy) footer_key(&canvas,824,"Y","Download",true);
+        if (queue_engaged(view)) footer_key(&canvas,780,"RS","Downloads",false);
+        else if (view->busy) footer_key(&canvas,780,"Y","Download",true);
         else if (view->screen == DETAILS && app) {
-            footer_key(&canvas,405,"+","Downloads",false);
+            footer_key(&canvas,375,"RS","Downloads",false);
             char url[RELEASE_URL_MAX];
             store_repository(&app->package,url);
-            if (url[0]) footer_key(&canvas,824,"R","Repository",false);
+            if (url[0]) footer_key(&canvas,780,"R","Repository",false);
             if (store_source_count(store,(unsigned)(app-store->apps))>1)
                 footer_key(&canvas,578,"Y","Switch source",false);
         }
-        footer_key(&canvas,1071,"B","Back",false);
+        footer_key(&canvas,FOOTER_BACK_X,"B","Back",false);
     }
+}
+
+void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
+    draw_page(pixels,stride,art,store,view);
+    if (!view->confirm_exit) return;
+    Canvas canvas={pixels,stride,art};
+    dim_screen(&canvas);
+    rounded(&canvas,300,225,680,270,16,panel,bar);
+    label(&canvas,336,254,608,MEDIUM,ink,"Return to the launcher?");
+    wrap(&canvas,336,313,608,3,NORMAL,muted,view->catalogs_dirty ?
+        "Your unsaved catalog changes will be discarded." :
+        "Exiting stops active downloads and clears the queue.");
+    action_button(&canvas,336,415,280,"+","Exit",false);
+    action_button(&canvas,644,415,300,"B","Stay",true);
 }
 
 static bool selected_filter(unsigned filter, const App *app) {
@@ -1460,7 +1482,7 @@ void view_open_downloads(View *view) {
 static Command downloads_input(View *view, unsigned buttons) {
     const InstallQueue *queue=&view->downloads;
     unsigned row=view->download_row;
-    if (buttons & (BTN_B | BTN_Y | BTN_PLUS)) {
+    if (buttons & (BTN_B | BTN_Y | BTN_STICK_R)) {
         view->screen=view->count ? view->downloads_back : CATALOG;
     } else if ((buttons & BTN_UP) && row>0) --view->download_row;
     else if ((buttons & BTN_DOWN) && row+1<queue->count) ++view->download_row;
@@ -1476,24 +1498,34 @@ static Command downloads_input(View *view, unsigned buttons) {
 }
 
 Command view_input(View *view, const Store *store, unsigned buttons) {
+    if (view->confirm_exit) {
+        if (buttons & BTN_B) view->confirm_exit=false;
+        else if (buttons & BTN_PLUS) return EXIT;
+        return NO_JOB;
+    }
+    if (buttons & BTN_PLUS) {
+        if (!view->catalogs_dirty && !queue_engaged(view) && !(view->busy && view->download_title[0]))
+            return EXIT;
+        view->confirm_exit=true;
+        return NO_JOB;
+    }
     if (view->screen==DOWNLOADS) return downloads_input(view,buttons);
     if (view->screen==VERSIONS || view->screen==CONFIRM_VERSION) return version_input(view,buttons);
-    if (queue_engaged(view)) {
-        if ((buttons & BTN_PLUS) ||
-            ((buttons & BTN_B) && view->screen==CATALOG && !view->search[0])) {
-            view_open_downloads(view);
-            return NO_JOB;
-        }
-        buttons &= ~(BTN_X | BTN_MINUS);
-    } else if (!view->busy && (view->screen==CATALOG || view->screen==DETAILS) && (buttons & BTN_PLUS)) {
+    bool queued=queue_engaged(view);
+    if ((!view->busy || queued) && (buttons & BTN_STICK_R) &&
+        (view->screen==CATALOG || view->screen==DETAILS || (queued && view->screen==SETTINGS))) {
         view_open_downloads(view);
         return NO_JOB;
-    } else if (view->busy) {
+    }
+    if (queued) buttons &= ~(BTN_X | BTN_MINUS);
+    else if (view->busy) {
         if (!view->download_title[0]) return NO_JOB;
         if (buttons & BTN_Y) { view->minimized = !view->minimized; return NO_JOB; }
-        if (!view->minimized)
-            return view->cancellable && (buttons & BTN_B) ? CANCEL_DOWNLOAD : NO_JOB;
-        if ((buttons & BTN_PLUS) || ((buttons & BTN_B) && view->screen == CATALOG)) {
+        if (!view->minimized) {
+            if (buttons & BTN_B) { view->minimized=true; return NO_JOB; }
+            return view->cancellable && (buttons & BTN_X) ? CANCEL_DOWNLOAD : NO_JOB;
+        }
+        if ((buttons & BTN_B) && view->screen == CATALOG && !view->search[0]) {
             view->minimized = false;
             return NO_JOB;
         }
@@ -1503,17 +1535,17 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
     }
     if (!buttons) return NO_JOB;
     if (view->screen == ABOUT) {
-        if (buttons & (BTN_B | BTN_X | BTN_PLUS)) view->screen = SETTINGS;
+        if (buttons & (BTN_B | BTN_X)) view->screen = SETTINGS;
         return NO_JOB;
     }
     if (view->screen == REPOSITORY) {
-        if (buttons & (BTN_B | BTN_R | BTN_PLUS)) view->screen = DETAILS;
+        if (buttons & (BTN_B | BTN_R)) view->screen = DETAILS;
         return NO_JOB;
     }
     if (view->screen == SETTINGS_RESULT) {
-        if (buttons & (BTN_B | BTN_PLUS | BTN_A)) {
+        if (buttons & (BTN_B | BTN_A)) {
             const App *self = store_self_entry(store);
-            if (!(buttons & (BTN_B | BTN_PLUS)) && view->update_result && self &&
+            if (!(buttons & BTN_B) && view->update_result && self &&
                 self->state == UPDATE_AVAILABLE) return UPDATE_STORE;
             view->screen = SETTINGS;
             if (view->update_from_details)
@@ -1531,7 +1563,7 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
             view->failure=false;
             view->message[0]=0;
             view->screen=view->catalogs_back;
-        } else if (buttons & (BTN_B | BTN_MINUS | BTN_PLUS)) {
+        } else if (buttons & (BTN_B | BTN_MINUS)) {
             if (view->catalogs_dirty) return APPLY_CATALOGS;
             view->screen = view->catalogs_back;
         }
@@ -1562,7 +1594,6 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
         else if (buttons & BTN_A) { view->screen = DETAILS; return confirmed; }
         return NO_JOB;
     }
-    if (buttons & BTN_PLUS) return EXIT;
     if ((buttons & BTN_ZL) && view->screen == CATALOG && store->count) { view->compact = !view->compact; return NO_JOB; }
     if (view->screen == SETTINGS) {
         if (buttons & (BTN_B | BTN_MINUS)) view->screen = CATALOG;
@@ -1601,8 +1632,8 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
         return NO_JOB;
     }
     if (buttons & BTN_B) {
-        if (!view->search[0]) return EXIT;
-        view_search(view,store,"");
+        if (view->search[0]) view_search(view,store,"");
+        else view_open_downloads(view);
         return NO_JOB;
     }
     if (buttons & BTN_MINUS) { view->screen = SETTINGS; return NO_JOB; }
@@ -1659,10 +1690,16 @@ static Command version_touch(View *view, int x, int y) {
 }
 
 Command view_touch(View *view, const Store *store, int x, int y) {
+    if (view->confirm_exit) {
+        if (hit(x,y,336,415,280,46)) return view_input(view,store,BTN_PLUS);
+        if (hit(x,y,644,415,300,46)) return view_input(view,store,BTN_B);
+        return NO_JOB;
+    }
     if (view->screen==VERSIONS || view->screen==CONFIRM_VERSION)
         return version_touch(view,x,y);
     if (view->screen==DOWNLOADS) {
-        if (hit(x,y,1062,654,218,66)) return downloads_input(view,BTN_B);
+        if (hit(x,y,FOOTER_EXIT_X-14,654,124,66)) return view_input(view,store,BTN_PLUS);
+        if (hit(x,y,FOOTER_BACK_X-10,654,206,66)) return downloads_input(view,BTN_B);
         if (hit(x,y,479,654,420,66)) return downloads_input(view,BTN_X);
         if (hit(x,y,968,479,120,46)) return downloads_input(view,BTN_L);
         if (hit(x,y,1103,479,121,46)) return downloads_input(view,BTN_R);
@@ -1676,17 +1713,20 @@ Command view_touch(View *view, const Store *store, int x, int y) {
     }
     if (queue_engaged(view)) {
         if (hit(x,y,CARD_X,608,952,39) ||
-            (view->screen!=CATALOG && hit(x,y,818,654,195,66))) {
+            ((view->screen==DETAILS || view->screen==SETTINGS) && hit(x,y,773,654,177,66))) {
             view_open_downloads(view);
             return NO_JOB;
         }
     } else if (view->busy) {
         if (!view->download_title[0]) return NO_JOB;
         if (!view->minimized) {
-            if (hit(x,y,582,452,220,46)) return view_input(view,store,BTN_Y);
-            return view->cancellable && hit(x,y,830,452,220,46) ? CANCEL_DOWNLOAD : NO_JOB;
+            if (hit(x,y,582,452,220,46)) return view_input(view,store,BTN_B);
+            if (hit(x,y,830,452,220,46)) return view_input(view,store,BTN_X);
+            return NO_JOB;
         }
-        if (hit(x,y,CARD_X,608,952,39)) return view_input(view,store,BTN_Y);
+        if (hit(x,y,CARD_X,608,952,39) ||
+            ((view->screen==DETAILS || view->screen==SETTINGS) && hit(x,y,773,654,177,66)))
+            return view_input(view,store,BTN_Y);
     }
     if (view->screen == CONFIRM_REMOVE || view->screen == CONFIRM_COMPATIBILITY ||
         view->screen == CONFIRM_REMOVE_CATALOG) {
@@ -1709,7 +1749,8 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         if (hit(x,y,842,510,225,46)) return view_input(view,store,BTN_B);
         return NO_JOB;
     }
-    if (hit(x,y,1062,654,218,66)) return view_input(view,store,BTN_B);
+    if (hit(x,y,FOOTER_EXIT_X-14,654,124,66)) return view_input(view,store,BTN_PLUS);
+    if (hit(x,y,FOOTER_BACK_X-10,654,206,66)) return view_input(view,store,BTN_B);
     if (view->screen == CATALOG_SETTINGS) {
         if (view->catalogs_dirty && hit(x,y,794,44,178,46)) return view_input(view,store,BTN_MINUS);
         if (hit(x,y,988,44,246,46)) return view_input(view,store,BTN_ZL);
@@ -1737,12 +1778,12 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         return NO_JOB;
     }
     if (view->screen == DETAILS) {
-        if (!view->busy && hit(x,y,400,654,175,66)) return view_input(view,store,BTN_PLUS);
+        if (!view->busy && hit(x,y,365,654,210,66)) return view_input(view,store,BTN_STICK_R);
         const App *app = &store->apps[view->visible[view->cursor]];
         if (hit(x,y,900,409,300,67)) return view_input(view,store,BTN_ZR);
-        if (hit(x,y,530,333,670,66) || (!view->busy && hit(x,y,818,654,205,66)))
+        if (hit(x,y,530,333,670,66) || (!view->busy && hit(x,y,773,654,177,66)))
             return view_input(view,store,BTN_R);
-        if (hit(x,y,575,654,223,66) || hit(x,y,530,513,670,32))
+        if (hit(x,y,575,654,198,66) || hit(x,y,530,513,670,32))
             return view_input(view,store,BTN_Y);
         bool action = detail_action(app,view) != NULL;
         int width = detail_action_width(app);
@@ -1751,8 +1792,8 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         return NO_JOB;
     }
     int rail = rail_width(view, store);
-    if (hit(x,y,901,654,156,66)) return view_input(view,store,BTN_MINUS);
-    if (hit(x,y,260,654,145,66)) return view_input(view,store,BTN_ZL);
+    if (hit(x,y,600,654,173,66)) return view_input(view,store,BTN_MINUS);
+    if (hit(x,y,228,654,170,66)) return view_input(view,store,BTN_ZL);
     if (view->count && hit(x,y,773,654,125,66)) return view_input(view,store,BTN_A);
     if (hit(x,y,24,654,195,66)) return view_input(view,store,BTN_R);
     if (store->count && hit(x,y,SEARCH_X,HEADER_ACTION_Y,SEARCH_W,46)) return view_input(view,store,BTN_ZR);
@@ -1773,9 +1814,7 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         view->cursor = 0;
         view_filter(view,store);
     }
-    if ((!view->busy || queue_engaged(view)) && hit(x,y,605,654,168,66))
-        return view_input(view,store,BTN_PLUS);
-    if (hit(x,y,432,654,173,66)) return view_input(view,store,BTN_Y);
+    if (hit(x,y,398,654,202,66)) return view_input(view,store,BTN_Y);
     unsigned start = view->cursor / PAGE_SIZE * PAGE_SIZE;
     int page_y = view->busy && view->minimized ? 576 : PAGE_Y;
     int page_height = view->busy && view->minimized ? 30 : PAGE_BUTTON_H;

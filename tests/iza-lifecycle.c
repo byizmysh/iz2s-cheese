@@ -161,7 +161,8 @@ static uint32_t write_report(IzNativeApp *app,const char *name,const void *data,
     (void)app;(void)name;++reports;assert(bytes<sizeof report);memcpy(report,data,bytes);report[bytes]=0;return 0;
 }
 static uint64_t buttons(IzNativeApp *app) {(void)app;return held;}
-static void request_exit(IzNativeApp *app) {(void)app;}
+static unsigned exit_requests;
+static void request_exit(IzNativeApp *app) {(void)app;++exit_requests;}
 static IzServiceFunction service(uint32_t a,uint32_t b) {(void)a;(void)b;return NULL;}
 static uint32_t allocate(void **p,size_t a,size_t n) {return (uint32_t)posix_memalign(p,a,n);}
 static uint64_t tick(void) {return 1;}
@@ -194,7 +195,10 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     press(entry,app,A); /* queue the older version */
     int started=creates;
     assert(!install_attempts && !completed);
-    press(entry,app,PLUS); /* minimize without cancelling */
+    press(entry,app,PLUS); /* ask before dropping the queue */
+    press(entry,app,B); /* stay */
+    assert(!exit_requests);
+    press(entry,app,B); /* minimize without cancelling */
     for (unsigned i=0;i<3;++i) {
         press(entry,app,B);
         press(entry,app,RIGHT);
@@ -212,11 +216,14 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     press(entry,app,Y); /* defer the catalog check until the last install */
     press(entry,app,Y);
     assert(creates==started && !install_attempts);
-    press(entry,app,PLUS);
+    press(entry,app,B); /* open Downloads from the catalog */
     press(entry,app,DOWN);
     press(entry,app,DOWN);
     press(entry,app,X); /* remove queue-c before it starts */
+    press(entry,app,PLUS);
     complete_worker(entry,app);
+    assert(creates==started && install_attempts==1 && !exit_requests);
+    press(entry,app,B); /* resume the waiting jobs */
     assert(creates==started+1 && install_attempts==1 && !strcmp(attempted[0],"queue-a"));
     complete_worker(entry,app);
     assert(creates==started+2 && install_attempts==2 && !strcmp(attempted[1],"queue-b"));
@@ -224,6 +231,9 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     assert(creates==started+3 && install_attempts==3 && !strcmp(attempted[2],"queue-d"));
     complete_worker(entry,app);
     assert(creates==started+3 && install_attempts==3);
+    assert(!exit_requests);
+    press(entry,app,PLUS);
+    assert(exit_requests==1);
     assert(!entry(app,IZ_NATIVE_STOP));
     assert(creates==joins && joins==closes);
     queue_fixture=false;

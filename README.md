@@ -38,6 +38,8 @@ Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switc
 
 On a fresh installation, Cheese automatically loads the Switch 2 Homebrew Catalog at startup. [IZSTORE4 feed](https://raw.githubusercontent.com/dadadush/switch2-homebrew-catalog/main/catalog/catalog-v4.tsv)
 
+Press **+** from any Cheese screen to return to the launcher. If a download is active, jobs are queued or catalog edits are unsaved, press **+** again to confirm or **B** to stay. Exiting clears the queue and discards unapplied catalog edits.
+
 Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search and return to the category and app you were browsing. **ZL** switches between the full sidebar and the compact icon view.
 
 Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, **ZL** enables only that source, and **Y** edits a custom URL. Press **B** to save all changes and reload once. Press **−** or tap **Discard** to restore the previous selection, including after an SD write error. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
@@ -64,7 +66,7 @@ Cheese shows versions listed in the catalog and matching assets from the same Gi
 
 ## Queue downloads
 
-Choose **Install**, **Update**, or **Repair** to start a job. Press **B** or **+** to minimize Downloads, then open another app and choose **Add to queue**. Cheese downloads and installs each app in order. Press **+** while browsing to open Downloads and see recent results. Select a row and press **X** to remove a waiting job or cancel the current download.
+Choose **Install**, **Update**, or **Repair** to start a job. Press **B** to minimize Downloads, then open another app and choose **Add to queue**. Cheese downloads and installs each app in order. Press **B** in the main catalog to open Downloads. During a search, **B** clears the query first. You can also click the right stick (**RS**) in the catalog or on an app's details screen to see the queue without losing your place. In Downloads, select a row and press **X** to remove a waiting job or cancel the current download.
 
 A failed or cancelled job leaves the rest of the queue available. If you close Cheese during an NRO or ZIP install, reopen it with the same catalog enabled. Cheese checks for interrupted file changes before it displays the installed version. It restores the previous files if the install was interrupted before the final commit, or finishes cleanup if the new files were committed. Check the version before retrying. Waiting jobs are kept in memory only.
 

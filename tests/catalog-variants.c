@@ -14,6 +14,69 @@ bool __wrap_github_latest_release(DownloadSink sink, void *context, const atomic
     fclose(f); return ok;
 }
 
+static void navigation_checks(const Store *store) {
+    View v={0};
+    view_filter(&v,store);
+    const Screen screens[]={CATALOG,DETAILS,CONFIRM_REMOVE,SETTINGS,CONFIRM_COMPATIBILITY,
+        CATALOG_SETTINGS,SETTINGS_RESULT,REPOSITORY,ABOUT,CONFIRM_REMOVE_CATALOG,DOWNLOADS,
+        VERSIONS,CONFIRM_VERSION};
+    for (unsigned i=0;i<sizeof screens/sizeof screens[0];++i) {
+        v.screen=screens[i];
+        assert(view_input(&v,store,BTN_PLUS)==EXIT && v.screen==screens[i]);
+    }
+    v.screen=CATALOG;
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==DOWNLOADS);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==CATALOG);
+    assert(view_touch(&v,store,1000,685)==NO_JOB && v.screen==DOWNLOADS);
+    assert(view_touch(&v,store,1200,685)==EXIT);
+    assert(view_touch(&v,store,1000,685)==NO_JOB && v.screen==CATALOG);
+    assert(view_touch(&v,store,1200,685)==EXIT);
+    assert(view_touch(&v,store,640,685)==NO_JOB && v.screen==SETTINGS);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==CATALOG);
+    view_search(&v,store,"dual");
+    assert(view_input(&v,store,BTN_PLUS)==EXIT && v.search[0]);
+    assert(view_input(&v,store,BTN_STICK_R)==NO_JOB && v.screen==DOWNLOADS);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==CATALOG && v.search[0]);
+    assert(view_touch(&v,store,1000,685)==NO_JOB && v.screen==CATALOG && !v.search[0]);
+    assert(view_input(&v,store,BTN_A)==NO_JOB && v.screen==DETAILS);
+    assert(view_input(&v,store,BTN_STICK_R)==NO_JOB && v.screen==DOWNLOADS);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==DETAILS);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==CATALOG);
+    v.screen=CATALOG_SETTINGS;
+    v.catalogs_dirty=true;
+    assert(view_input(&v,store,BTN_PLUS)==NO_JOB && v.confirm_exit);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && !v.confirm_exit && v.catalogs_dirty);
+    assert(view_input(&v,store,BTN_B)==APPLY_CATALOGS);
+    v.catalogs_dirty=false;
+    v.screen=CATALOG;
+    v.busy=true;
+    assert(view_input(&v,store,BTN_PLUS)==EXIT); /* catalog refresh */
+    strcpy(v.download_title,"Test");
+    assert(view_input(&v,store,BTN_PLUS)==NO_JOB && v.confirm_exit);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && !v.confirm_exit);
+    v.cancellable=true;
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.minimized);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && !v.minimized);
+    assert(view_input(&v,store,BTN_X)==CANCEL_DOWNLOAD);
+    v.busy=false;
+    v.downloads.count=1;
+    v.downloads.jobs[0].state=DOWNLOAD_WAITING;
+    assert(view_input(&v,store,BTN_PLUS)==NO_JOB && v.confirm_exit);
+    assert(view_input(&v,store,BTN_PLUS)==EXIT);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && !v.confirm_exit);
+    v.downloads.jobs[0].state=DOWNLOAD_RUNNING;
+    v.busy=v.minimized=v.cancellable=true;
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==DOWNLOADS);
+    assert(view_touch(&v,store,1200,685)==NO_JOB && v.confirm_exit);
+    assert(view_input(&v,store,BTN_X)==NO_JOB && v.confirm_exit);
+    assert(view_touch(&v,store,680,433)==NO_JOB && !v.confirm_exit);
+    assert(v.screen==DOWNLOADS && install_queue_active(&v.downloads)==0);
+    assert(view_input(&v,store,BTN_B)==NO_JOB && v.screen==CATALOG);
+    assert(view_input(&v,store,BTN_PLUS)==NO_JOB && v.confirm_exit);
+    assert(view_touch(&v,store,500,433)==EXIT);
+    free(v.visible);
+}
+
 static void queue_checks(void) {
     App apps[INSTALL_QUEUE_CAPACITY+1]={0};
     Store store={.apps=apps,.count=INSTALL_QUEUE_CAPACITY+1};
@@ -149,6 +212,7 @@ int main(int argc,char **argv) {
 #endif
         unsigned all = view.count;
         queue_checks();
+        navigation_checks(&store);
         assert(store_is_rollback("v1.0-12","1.0-9"));
         assert(store_is_rollback("1.0.1-switch2-12","1.0.1-switch2-9"));
         assert(!store_is_rollback("1.0.1-switch2-12","1.0.1-switch1-9"));
@@ -206,7 +270,7 @@ int main(int argc,char **argv) {
         assert(view_touch(&view,&store,600,625) == NO_JOB && !view.minimized);
         assert(view_touch(&view,&store,935,475) == CANCEL_DOWNLOAD);
         view.busy = false;
-        assert(view_input(&view,&store,BTN_B) == EXIT);
+        assert(view_input(&view,&store,BTN_PLUS) == EXIT);
         uint32_t pixels[STORE_ICON_SIZE*STORE_ICON_SIZE];
         assert(store_read_artwork(&store,NULL)==4);
         assert(store_read_artwork_icon(&store,0,pixels)&&pixels[0]==0xff336699);

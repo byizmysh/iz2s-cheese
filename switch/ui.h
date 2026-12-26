@@ -49,7 +49,7 @@ typedef enum {
     BTN_UP = 1u, BTN_DOWN = 2u, BTN_LEFT = 4u, BTN_RIGHT = 8u,
     BTN_A = 16u, BTN_B = 32u, BTN_X = 64u, BTN_Y = 128u,
     BTN_L = 256u, BTN_R = 512u, BTN_PLUS = 1024u, BTN_MINUS = 2048u,
-    BTN_ZL = 4096u, BTN_ZR = 8192u
+    BTN_ZL = 4096u, BTN_ZR = 8192u, BTN_STICK_R = 16384u
 } Button;
 
 typedef enum {
@@ -95,7 +95,7 @@ typedef struct {
     size_t visible_capacity;
     bool busy, failure, compact, inside_iz2s, cancellable, minimized;
     bool update_result, installing_zip, local_zip;
-    bool update_from_details, catalogs_dirty, refresh_queued;
+    bool update_from_details, catalogs_dirty, refresh_queued, confirm_exit;
     unsigned search_origin_filter, search_origin_cursor;
     char search_origin_id[sizeof ((Package *)0)->id];
     char search[SEARCH_BYTES];

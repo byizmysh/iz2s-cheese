@@ -264,7 +264,7 @@ static unsigned buttons(u64 keys) {
         HidNpadButton_AnyUp, HidNpadButton_AnyDown, HidNpadButton_AnyLeft, HidNpadButton_AnyRight,
         HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y,
         HidNpadButton_L, HidNpadButton_R, HidNpadButton_Plus, HidNpadButton_Minus,
-        HidNpadButton_ZL, HidNpadButton_ZR,
+        HidNpadButton_ZL, HidNpadButton_ZR, HidNpadButton_StickR,
     };
     unsigned result = 0;
     for (unsigned i = 0; i < sizeof platform / sizeof platform[0]; ++i)
@@ -680,6 +680,9 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     }
     if (pressed || (touching && !session->touched) || command != NO_JOB) session->dirty = true;
     session->touched = touching;
+    /* Finish the current operation, but don't start another while the user
+     * decides whether to leave the queue. */
+    if (view->confirm_exit) return true;
     /* Use the same network worker for release lists and installs. An open
      * picker may query GitHub between jobs without cancelling the current one. */
     if (view->versions_waiting && !view->busy && !session->checking_release && !session->checking_catalog) {
