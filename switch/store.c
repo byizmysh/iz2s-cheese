@@ -113,14 +113,20 @@ static bool check_space(const char *directory, uint64_t bytes, unsigned files, c
     return false;
 }
 
+static FileState inspect_file(const char *name, struct stat *st) {
+    if (lstat(name, st) == 0) return S_ISREG(st->st_mode) ? REGULAR : OTHER;
+    return errno == ENOENT ? ABSENT : OTHER;
+}
+
 static FileState file_state(const char *name) {
     struct stat st;
-    if (lstat(name, &st) == 0) return S_ISREG(st.st_mode) ? REGULAR : OTHER;
-    return errno == ENOENT ? ABSENT : OTHER;
+    return inspect_file(name,&st);
 }
 
 static bool folder(const char *name) {
     struct stat st;
+    if (lstat(name,&st)==0) return S_ISDIR(st.st_mode);
+    if (errno!=ENOENT) return false;
     if (mkdir(name, 0755) == 0) return true;
     return errno == EEXIST && lstat(name, &st) == 0 && S_ISDIR(st.st_mode);
 }
@@ -314,7 +320,36 @@ static const char *missing_row(const Package *p, bool remote) {
     return NULL;
 }
 
-static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool receipt,
+/* Temporary slot lists for catalog passes. Keep all versions of an ID in
+ * the same bucket. Small feeds and allocation failures use the linear path. */
+typedef struct { unsigned *slots, size; } IdIndex;
+
+static IdIndex id_index(unsigned size) {
+    return (IdIndex){size>=32 ? calloc(size,2*sizeof(unsigned)) : NULL,size};
+}
+
+static unsigned id_bucket(const IdIndex *index, const char *id) {
+    unsigned key=0;
+    while (*id) key=key*31u+(unsigned char)*id++;
+    return key%index->size;
+}
+
+static void index_id(IdIndex *index, const char *id, unsigned slot) {
+    if (!index->slots) return;
+    unsigned bucket=id_bucket(index,id);
+    index->slots[(size_t)index->size+slot]=index->slots[bucket];
+    index->slots[bucket]=slot+1;
+}
+
+static unsigned first_slot(const IdIndex *index, const char *id) {
+    return index->slots ? index->slots[id_bucket(index,id)]-1u : 0;
+}
+
+static unsigned next_slot(const IdIndex *index, unsigned slot) {
+    return index->slots ? index->slots[(size_t)index->size+slot]-1u : slot+1;
+}
+
+static bool parse(FILE *file, App *apps, IdIndex ids, unsigned limit, unsigned *count, bool receipt,
                   bool remote, char *out) {
     char line[768];
     *count = 0;
@@ -343,13 +378,14 @@ static bool parse(FILE *file, App *apps, unsigned limit, unsigned *count, bool r
                 return catalog_error_at(out,number,"Invalid app ID, type or fields. Use eight tab-separated columns.");
             if (app->package.kind == PACKAGE_ZIP_NRO && !zip_catalog && !receipt)
                 return catalog_error_at(out,number,"ZIP packages require IZSTORE4.");
-            for (unsigned i = 0; i < *count; ++i)
+            for (unsigned i=first_slot(&ids,app->package.id); i<*count; i=next_slot(&ids,i))
                 if (!strcmp(apps[i].package.id, app->package.id) &&
                     (!variants || (apps[i].package.kind == app->package.kind &&
                      (!zip_catalog || !strcmp(apps[i].package.version,app->package.version) ||
                       !strcmp(app->package.id,"iz2s-cheese"))) ||
                      apps[i].package.kind == PACKAGE_IZM_NRO || app->package.kind == PACKAGE_IZM_NRO))
                     return catalog_error_at(out,number,"Duplicate app ID and build type.");
+            index_id(&ids,app->package.id,*count);
             ++*count;
             continue;
         }
@@ -446,7 +482,10 @@ static bool parse_list(FILE *file, App **apps, unsigned *count, bool remote, cha
     App *next = calloc(capacity ? capacity : 1, sizeof *next);
     if (!next) return message(out,"Not enough memory to load the catalog.");
     unsigned parsed = 0;
-    if (!parse(file,next,capacity,&parsed,false,remote,out)) { free(next); return false; }
+    IdIndex ids=id_index((unsigned)capacity);
+    bool valid=parse(file,next,ids,capacity,&parsed,false,remote,out);
+    free(ids.slots);
+    if (!valid) { free(next); return false; }
     free(*apps); *apps = next; *count = parsed;
     return true;
 }
@@ -623,7 +662,7 @@ static bool read_saved_receipt(const char *directory, const Package *wanted,
     FILE *stream=fopen(name,"rb");
     if (!stream) return false;
     unsigned count;
-    bool ok=parse(stream,receipt,1,&count,true,false,NULL);
+    bool ok=parse(stream,receipt,(IdIndex){0},1,&count,true,false,NULL);
     fclose(stream);
     const Package *old=&receipt->package;
     return ok && count==1 && !strcmp(old->id,wanted->id) &&
@@ -717,14 +756,14 @@ static bool installed_path(const char *live, const Package *p, char active[STORE
 
 static void cleanup_old(const char *directory, const Package *previous, const Package *next);
 
-static bool bundle_recover_state(const char *directory, bool *verify);
+static bool bundle_recover_state(const char *directory, bool *verify, bool *missing);
 static bool bundle_recover(const char *directory) {
-    return bundle_recover_state(directory,NULL);
+    return bundle_recover_state(directory,NULL,NULL);
 }
-static bool zip_resources_missing(const char *directory, const Package *package);
+static bool zip_resources_missing(const char *directory, const Package *package, const atomic_bool *cancel);
 typedef struct Inventory Inventory;
 static bool saved_installation(const Store *store, const Inventory *index, const char *directory, const Package *wanted,
-                               const char *active, App *receipt);
+                               const char *active, const struct stat *active_info, App *receipt);
 static bool inventory_record(const Store *store, const Package *package);
 static void inventory_forget(const Store *store, const Package *package);
 
@@ -906,14 +945,22 @@ static void refresh_app(const Store *store, const Inventory *index, App *app, bo
     module_paths(store, &app->package, directory, active, backup);
     /* A cold start must settle a pending SD transaction before the cached
      * list reads any receipt, marker or executable it may have replaced. */
-    if (!bundle_recover_state(directory,&verify) || !installed_path(directory,&app->package,active) ||
-        !recover(directory, active, backup, &app->package)) { app->state = UNAVAILABLE; return; }
-    FileState state = file_state(active);
+    bool missing=false;
+    if (!bundle_recover_state(directory,&verify,&missing) ||
+        (!missing && (!installed_path(directory,&app->package,active) ||
+                      !recover(directory,active,backup,&app->package)))) {
+        app->state=UNAVAILABLE;
+        return;
+    }
+    /* No marker, backup, receipt or default launcher can exist in a missing
+     * directory. Flat and custom SD destinations still need their own checks. */
+    struct stat active_info;
+    FileState state = missing ? ABSENT : inspect_file(active,&active_info);
     App receipt;
     bool recorded = false;
     if (state==REGULAR && verify) recorded=verify_receipt(directory,&app->package,active,&receipt,cancel);
-    if (state==ABSENT || (state==REGULAR && !verify))
-        recorded=saved_installation(store,index,directory,&app->package,active,&receipt);
+    if (!missing && (state==ABSENT || (state==REGULAR && !verify)))
+        recorded=saved_installation(store,index,directory,&app->package,active,state==REGULAR ? &active_info : NULL,&receipt);
     if (recorded && record) *record=receipt;
     if (state==ABSENT && recorded) {
         strcpy(app->installed_version,receipt.package.version);
@@ -943,9 +990,9 @@ static void refresh_app(const Store *store, const Inventory *index, App *app, bo
 #else
     if (state == ABSENT) {
         char icon[STORE_PATH];
-        if (path(icon, "%s/.izcheese-icon.rgba", directory) && file_state(icon) == REGULAR && unlink(icon) == 0)
+        if (!missing && path(icon, "%s/.izcheese-icon.rgba", directory) && file_state(icon) == REGULAR && unlink(icon) == 0)
             commit(directory);
-        app->state = conflict(directory, &app->package) ? UNAVAILABLE : NOT_INSTALLED;
+        app->state = !missing && conflict(directory, &app->package) ? UNAVAILABLE : NOT_INSTALLED;
         return;
     }
     if (state != REGULAR || conflict(directory, &app->package)) { app->state = UNAVAILABLE; return; }
@@ -956,7 +1003,7 @@ static void refresh_app(const Store *store, const Inventory *index, App *app, bo
     app->state = compare_builds(&receipt.package, &app->package);
     if (app->state != INSTALLED) return;
     if (verify && receipt.package.kind==PACKAGE_ZIP_NRO &&
-        zip_resources_missing(directory,&receipt.package)) app->state=REPAIR_AVAILABLE;
+        zip_resources_missing(directory,&receipt.package,cancel)) app->state=REPAIR_AVAILABLE;
     for (unsigned i = 1; i < receipt.package.count; ++i) {
         char resource[STORE_PATH];
         path(resource, "%s/%s", directory, receipt.package.files[i].name);
@@ -1507,11 +1554,9 @@ static bool read_remote(FILE *file, const char *url, Store *store, char *out) {
 static bool catalog_cache_path(char name[STORE_PATH], const char *root, const char *url, bool artwork) {
     Hash hash;
     if (!hash_open(&hash)) return false;
-    uint8_t bytes[32];
     bool ok = hash_write(&hash, url, strlen(url));
-    if (!hash_close(&hash, bytes) || !ok) return false;
     char digest[65];
-    for (unsigned i = 0; i < sizeof bytes; ++i) snprintf(digest + 2*i, 3, "%02x", bytes[i]);
+    if (!hash_hex(&hash, digest) || !ok) return false;
     return path(name, "%s" STORE_DIR "/%s-%s.%s", root,
                 artwork ? "artwork" : "catalog", digest, artwork ? "bin" : "tsv");
 }
@@ -1535,7 +1580,6 @@ static bool catalog_sink(void *context, const void *bytes, size_t count) {
     return fwrite(bytes, 1, count, context) == count;
 }
 
-/* IZART1 keeps its byte count; IZART2 uses a little-endian 32-bit count. */
 void store_invalidate_artwork(Store *store) {
     if (store->art_offsets) memset(store->art_offsets,0,store->art_capacity*sizeof *store->art_offsets);
 }
@@ -1545,8 +1589,23 @@ void store_reuse_artwork(Store *clone, const Store *source) {
         memcpy(clone->art_offsets,source->art_offsets,source->art_capacity*sizeof *source->art_offsets);
 }
 
+void store_end_artwork_scan(ArtworkScan *scan) {
+    if (!scan) return;
+    free(scan->seen);
+    free(scan->buckets);
+    *scan=(ArtworkScan){0};
+}
+
+static bool read_indexed_icon(FILE *file, long start, uint32_t item, const char *wanted, uint32_t *pixels) {
+    long pos=start+(long)(item-1)*(ICON_ID_BYTES+ICON_BYTES);
+    char id[ICON_ID_BYTES];
+    return !fseek(file,pos,SEEK_SET) && fread(id,1,sizeof id,file)==sizeof id &&
+           !strncmp(id,wanted,sizeof id) && fread(pixels,1,ICON_BYTES,file)==ICON_BYTES;
+}
+
+/* IZART1 keeps its byte count; IZART2 uses a little-endian 32-bit count. */
 static unsigned read_artwork(FILE *file, const Store *store, const char *url, unsigned catalog,
-                             unsigned wanted, uint32_t *pixels) {
+                             unsigned wanted, uint32_t *pixels, ArtworkScan *scan) {
     char line[768], magic[7];
     if (url && (!fgets(line, sizeof line, file) || !trim_line(line) || strcmp(line, url))) return 0;
     if (fread(magic, 1, sizeof magic, file) != sizeof magic) return 0;
@@ -1567,71 +1626,108 @@ static unsigned read_artwork(FILE *file, const Store *store, const char *url, un
     if (cache && cache[wanted].count==count && cache[wanted].catalog==catalog) {
         uint32_t item=cache[wanted].item;
         if (!item) return 0;
-        long pos=start+(long)(item-1)*(ICON_ID_BYTES+ICON_BYTES);
-        char id[ICON_ID_BYTES];
         /* A same-sized pack may have been replaced or reordered on SD. */
-        if (!fseek(file,pos,SEEK_SET) && fread(id,1,sizeof id,file)==sizeof id &&
-            !strncmp(id,store->apps[wanted].package.id,sizeof id))
-            return fread(pixels,1,ICON_BYTES,file)==ICON_BYTES;
+        if (read_indexed_icon(file,start,item,store->apps[wanted].package.id,pixels)) return 1;
         if (fseek(file,start,SEEK_SET)) return 0;
     }
-    uint32_t *seen=store->count ? calloc(store->count,sizeof *seen) : NULL;
-    if (store->count && !seen) return 0;
-    unsigned found = 0; bool ok = true;
-    for (uint32_t item = 0; ok && item < count; ++item) {
+
+    /* Keep only slot numbers across frames, never an open SD file or a
+     * pointer into a catalog snapshot. Publish offsets after full validation. */
+    ArtworkScan local={0};
+    ArtworkScan *work=scan ? scan : &local;
+    if (work->slots!=store->count || work->catalog!=catalog || work->count!=count)
+        store_end_artwork_scan(work);
+    if (!work->cursor) {
+        work->seen=store->count ? calloc(store->count,sizeof *work->seen) : NULL;
+        if (store->count && !work->seen) return 0;
+        IdIndex ids=id_index(store->count);
+        if (ids.slots)
+            for (unsigned i=store->count;i>0;--i) index_id(&ids,store->apps[i-1].package.id,i-1);
+        work->buckets=ids.slots;
+        work->slots=store->count;
+        work->catalog=catalog;
+        work->count=count;
+    } else if (fseek(file,start+(long)work->cursor*(ICON_ID_BYTES+ICON_BYTES),SEEK_SET)) {
+        store_end_artwork_scan(work);
+        return 0;
+    }
+    IdIndex ids={work->buckets,work->slots};
+    unsigned *seen=work->seen;
+    unsigned found=0;
+    bool ok=true;
+    enum { ICON_SCAN_BATCH=24 };
+    uint32_t end=scan && count-work->cursor>ICON_SCAN_BATCH ? work->cursor+ICON_SCAN_BATCH : count;
+    for (uint32_t item=work->cursor;ok && item<end;++item) {
         char id[ICON_ID_BYTES];
         if (fread(id, 1, sizeof id, file) != sizeof id || !memchr(id, 0, sizeof id) || !identifier(id)) { ok = false; break; }
-        unsigned slot=0;
+        unsigned slot=first_slot(&ids,id);
         while (slot < store->count && (strcmp(store->apps[slot].package.id, id) ||
-               (catalog != UINT_MAX && store->apps[slot].catalog != catalog))) ++slot;
+               (catalog != UINT_MAX && store->apps[slot].catalog != catalog))) slot=next_slot(&ids,slot);
         if (slot < store->count) {
             if (seen[slot]) { ok=false; break; }
             seen[slot]=item+1;
             ++found;
         }
-        if (pixels && wanted == slot && slot < store->count) {
-            if (fread(pixels, 1, ICON_BYTES, file) != ICON_BYTES) ok = false;
-        } else if (fseek(file, ICON_BYTES, SEEK_CUR)) ok = false;
+        if (!scan && pixels && wanted==slot && slot<store->count) {
+            if (fread(pixels,1,ICON_BYTES,file)!=ICON_BYTES) ok=false;
+        } else if (item+1<end && fseek(file,ICON_BYTES,SEEK_CUR)) ok=false;
+    }
+    if (ok && end<count) {
+        work->cursor=end;
+        return ICON_PENDING;
     }
     if (ok && cache) {
         for (unsigned i=0;i<store->art_capacity;++i)
             if (store->apps[i].catalog==catalog)
                 cache[i]=(ArtworkOffset){count,seen[i],catalog};
     }
-    if (one_icon) found=seen[wanted]!=0;
-    free(seen); return ok ? found : 0;
+    if (one_icon) {
+        found=seen[wanted]!=0;
+        if (ok && scan && found)
+            ok=read_indexed_icon(file,start,seen[wanted],store->apps[wanted].package.id,pixels);
+    }
+    store_end_artwork_scan(work);
+    return ok ? found : 0;
 }
 
 static unsigned read_artwork_path(const char *name, const Store *store, const char *url,
-                                  unsigned catalog, unsigned wanted, uint32_t *pixels) {
+                                  unsigned catalog, unsigned wanted, uint32_t *pixels, ArtworkScan *scan) {
     FILE *file = control_read(name);
     if (!file) return 0;
-    unsigned count = read_artwork(file, store, url, catalog, wanted, pixels);
+    unsigned count = read_artwork(file, store, url, catalog, wanted, pixels, scan);
     fclose(file);
     return count;
 }
 
 static unsigned cached_artwork(const Store *store, const char *root, const char *url,
-                               unsigned catalog, unsigned wanted, uint32_t *pixels) {
+                               unsigned catalog, unsigned wanted, uint32_t *pixels, ArtworkScan *scan) {
     char name[STORE_PATH];
     if (!catalog_cache_path(name, root, url, true)) return 0;
-    unsigned count = read_artwork_path(name, store, url, catalog, wanted, pixels);
+    unsigned count = read_artwork_path(name, store, url, catalog, wanted, pixels, scan);
     if (count || !path(name, "%s" STORE_DIR "/remote-artwork.bin", root)) return count;
-    return read_artwork_path(name, store, url, catalog, wanted, pixels);
+    return read_artwork_path(name, store, url, catalog, wanted, pixels, scan);
 }
 
-static unsigned local_artwork(const Store *store, unsigned wanted, uint32_t *pixels) {
+static unsigned local_artwork(const Store *store, unsigned wanted, uint32_t *pixels, ArtworkScan *scan) {
     char name[STORE_PATH];
     if (!path(name, "%s%s/artwork.bin", store->root, local_catalog_dir(store->root))) return 0;
-    return read_artwork_path(name, store, NULL, LOCAL_CATALOG, wanted, pixels);
+    return read_artwork_path(name, store, NULL, LOCAL_CATALOG, wanted, pixels, scan);
+}
+
+IconResult store_step_artwork_icon(const Store *store, unsigned slot, uint32_t *pixels, ArtworkScan *scan) {
+    unsigned result=ICON_MISSING;
+    if (slot<store->count && pixels) {
+        unsigned origin=store->apps[slot].catalog;
+        if (origin==LOCAL_CATALOG) result=local_artwork(store,slot,pixels,scan);
+        else if (origin<store->catalog_count)
+            result=cached_artwork(store,store->root,store->catalog_urls[origin],origin,slot,pixels,scan);
+    }
+    if (result!=ICON_PENDING) store_end_artwork_scan(scan);
+    return (IconResult)result;
 }
 
 bool store_read_artwork_icon(const Store *store, unsigned slot, uint32_t *pixels) {
-    if (slot >= store->count) return false;
-    unsigned origin = store->apps[slot].catalog;
-    if (origin == LOCAL_CATALOG) return local_artwork(store, slot, pixels) != 0;
-    return origin < store->catalog_count &&
-        cached_artwork(store, store->root, store->catalog_urls[origin], origin, slot, pixels) != 0;
+    return store_step_artwork_icon(store,slot,pixels,NULL)==ICON_READY;
 }
 
 unsigned store_read_artwork(const Store *store, uint32_t pixels[][STORE_ICON_SIZE * STORE_ICON_SIZE]) {
@@ -1640,10 +1736,10 @@ unsigned store_read_artwork(const Store *store, uint32_t pixels[][STORE_ICON_SIZ
         for (unsigned i = 0; i < store->count; ++i) count += store_read_artwork_icon(store, i, pixels[i]);
     } else {
         for (unsigned i = 0; i < store->catalog_count; ++i)
-            count += cached_artwork(store, store->root, store->catalog_urls[i], i, UINT_MAX, NULL);
+            count += cached_artwork(store, store->root, store->catalog_urls[i], i, UINT_MAX, NULL, NULL);
         for (unsigned i = 0; i < store->count; ++i)
             if (store->apps[i].catalog == LOCAL_CATALOG) {
-                count += local_artwork(store, UINT_MAX, NULL);
+                count += local_artwork(store, UINT_MAX, NULL, NULL);
                 break;
             }
     }
@@ -1670,7 +1766,7 @@ static unsigned fetch_artwork(const Store *feed, const char *root, const char *s
     if (fclose(file)) ok = false;
     unsigned slots = 0;
     if (ok && (file = fopen(stage, "rb")) != NULL) {
-        slots = read_artwork(file, feed, source, UINT_MAX, UINT_MAX, NULL);
+        slots = read_artwork(file, feed, source, UINT_MAX, UINT_MAX, NULL, NULL);
         fclose(file);
     }
     if (!slots || !control_publish(stage, name, directory)) {
@@ -1896,23 +1992,31 @@ static bool merge_catalog(Store *store, Store *feed, const char *url) {
     }
     App *apps = store->apps;
     if (url) strcpy(store->catalog_urls[store->catalog_count++], url);
+    IdIndex ids=id_index(store->count+feed->count);
+    for (unsigned i=0;i<store->count;++i) index_id(&ids,apps[i].package.id,i);
     for (unsigned i = 0; i < feed->count; ++i) {
         const App *candidate = &incoming[i];
-        unsigned slot = 0;
-        while (slot < store->count && strcmp(apps[slot].package.id, candidate->package.id)) ++slot;
-        if (slot == store->count) ++store->count;
-        else {
+        unsigned slot=first_slot(&ids,candidate->package.id);
+        while (slot < store->count && strcmp(apps[slot].package.id,candidate->package.id))
+            slot=next_slot(&ids,slot);
+        if (slot>=store->count) {
+            slot=store->count++;
+            index_id(&ids,candidate->package.id,slot);
+        } else {
             bool replace=prefer_variant(store,&apps[slot].package,&candidate->package);
             bool retain=apps[slot].catalog!=origin || same_version_kind(apps[slot].package.kind,candidate->package.kind);
             if (retain && !is_store_entry(&candidate->package) &&
-                !add_alternative(store,replace ? &apps[slot] : candidate,replace ? apps[slot].catalog : origin))
+                !add_alternative(store,replace ? &apps[slot] : candidate,replace ? apps[slot].catalog : origin)) {
+                free(ids.slots);
                 return false;
+            }
             if (!replace) continue;
         }
         apps[slot] = *candidate;
         apps[slot].catalog = origin;
         apps[slot].icon = (int)slot;
     }
+    free(ids.slots);
     return true;
 }
 
@@ -1952,7 +2056,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
                 if (defer) store->pending_artwork|=1u<<store->catalog_count;
                 else {
                     if (mode != CATALOG_REFRESH)
-                        images = cached_artwork(&feed, store->root, url, UINT_MAX, UINT_MAX, NULL);
+                        images = cached_artwork(&feed, store->root, url, UINT_MAX, UINT_MAX, NULL, NULL);
                     if (!images) images = fetch_artwork(&feed, store->root, url, cancel);
                 }
             } else {
@@ -1963,7 +2067,7 @@ static bool collect_catalogs(Store *store, StoreSettings *settings, bool downloa
         } else if (download && defer) {
             store->pending_artwork|=1u<<store->catalog_count;
         } else if (download) {
-            images = cached_artwork(&feed, store->root, url, UINT_MAX, UINT_MAX, NULL);
+            images = cached_artwork(&feed, store->root, url, UINT_MAX, UINT_MAX, NULL, NULL);
             if (!images) images = fetch_artwork(&feed, store->root, url, cancel);
         }
         if (upgrade && !available) {
@@ -2047,7 +2151,7 @@ bool store_finish_artwork(Store *store, const atomic_bool *cancel) {
     for (unsigned i=0;i<store->catalog_count && !(cancel && atomic_load(cancel));++i) {
         if (!(store->pending_artwork & (1u<<i))) continue;
         const char *url=store->catalog_urls[i];
-        if (store->replace_artwork || !cached_artwork(store,store->root,url,i,UINT_MAX,NULL)) {
+        if (store->replace_artwork || !cached_artwork(store,store->root,url,i,UINT_MAX,NULL,NULL)) {
             if (cancel && atomic_load(cancel)) break;
             if (fetch_artwork(store,store->root,url,cancel)) changed=true;
             else if (cancel && atomic_load(cancel)) break;
@@ -2334,7 +2438,7 @@ static bool install_package(const Store *store, const App *app, bool confirmed_v
     App old = {0};
     if (!self && exists && !read_receipt(directory,&package,active,&old))
         return message(out, "This copy is managed outside this store.");
-    if (!self && !exists && !saved_installation(store,NULL,directory,&package,active,&old))
+    if (!self && !exists && !saved_installation(store,NULL,directory,&package,active,NULL,&old))
         memset(&old,0,sizeof old);
     if (confirmed_version && strcmp(app->installed_version,old.package.version))
         return message(out,"The installed version changed. Open Versions again to confirm the new target.");
@@ -2487,7 +2591,7 @@ bool store_remove(const Store *store, const App *app, char out[STORE_MESSAGE]) {
     App receipt;
     if (!bundle_recover(directory) || !installed_path(directory,&app->package,active) ||
         !recover(directory, active, backup, &app->package) ||
-        !(file_state(active)==ABSENT ? saved_installation(store,NULL,directory,&app->package,active,&receipt) :
+        !(file_state(active)==ABSENT ? saved_installation(store,NULL,directory,&app->package,active,NULL,&receipt) :
                                        read_receipt(directory,&app->package,active,&receipt)))
         return message(out, "This copy is managed outside this store.");
     bool bundled = receipt.package.kind == PACKAGE_ZIP_NRO || named_nro(&receipt.package);

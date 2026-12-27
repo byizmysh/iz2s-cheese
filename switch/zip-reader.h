@@ -22,6 +22,6 @@ typedef bool (*ZipVisitor)(ZipReader *, const ZipEntry *, void *, char message[S
 bool zip_app_local(const char *source, const Package *package, Progress progress);
 bool zip_visit(const char *source, const Package *package, const char *launcher,
                Progress progress, ZipPreflight preflight, ZipVisitor visit, void *context, char message[STORE_MESSAGE]);
-bool zip_extract(ZipReader *reader, const ZipEntry *entry, DownloadSink sink, void *context);
+bool zip_extract(ZipReader *reader, const ZipEntry *entry, DownloadSink sink, void *context, bool replay);
 bool inflate_zlib(const void *source, size_t bytes, void *output, size_t output_bytes);
 #endif

@@ -19,7 +19,10 @@ with tempfile.TemporaryDirectory(prefix='store-catalog-size-') as folder:
                 rows += [f'app\t{name}\tnro\t1.0\tApp {i}\tExample\tTools\tApplication.',
                          'file\t4096\t'+'a'*64+'\tlauncher.nro',
                          'github\thttps://github.com/example/app/releases/download/v1.0/app.nro']
-                art.write(name.encode().ljust(48,b'\0')); art.write(struct.pack('<I',0xff336699)*(96*96))
+            # Artwork order is independent of catalog order.
+            for i in reversed(range(count)):
+                art.write(f'app-{i}'.encode().ljust(48,b'\0'))
+                art.write(struct.pack('<I',0xff336699+i)*(96*96))
         (catalog/'catalog.tsv').write_text('\n'.join(rows)+'\n')
         subprocess.run([binary,sd,str(count)],check=True)
 print('25/33-app legacy packs and 256/1024-app IZART2 packs: ASan/UBSan PASS')

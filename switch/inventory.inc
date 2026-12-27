@@ -142,12 +142,16 @@ static bool scan_receipt_dir(const char *directory, const Package *wanted, const
 #endif
 
 static bool saved_installation(const Store *store, const Inventory *index_cache, const char *directory, const Package *wanted,
-                               const char *active, App *receipt) {
+                               const char *active, const struct stat *active_info, App *receipt) {
     struct stat st;
-    if (lstat(directory,&st) || !S_ISDIR(st.st_mode)) return false;
-    bool exists=lstat(active,&st)==0;
-    if (exists && !S_ISREG(st.st_mode)) return false;
-    if (!exists && errno!=ENOENT) return false;
+    bool exists=active_info!=NULL;
+    if (active_info) st=*active_info;
+    else {
+        if (lstat(directory,&st) || !S_ISDIR(st.st_mode)) return false;
+        exists=lstat(active,&st)==0;
+        if (exists && !S_ISREG(st.st_mode)) return false;
+        if (!exists && errno!=ENOENT) return false;
+    }
     if (read_saved_receipt(directory,wanted,wanted->files[0].digest,receipt) &&
         receipt_path_matches(directory,active,&receipt->package) &&
         (!exists || (uint64_t)st.st_size==receipt->package.files[0].bytes)) return true;

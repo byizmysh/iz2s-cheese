@@ -64,12 +64,13 @@ static bool resource_manifest(const char *name, const char *launcher, Resources 
     return fclose(f)==0 && ok;
 }
 
-static bool zip_resources_missing(const char *directory, const Package *package) {
+static bool zip_resources_missing(const char *directory, const Package *package, const atomic_bool *cancel) {
     char launcher[STORE_PATH], manifest[STORE_PATH];
     Resources resources={0};
     bool complete=nro_target(package,launcher) && path(manifest,"%s/.izstore-resources.tsv",directory) &&
                   file_state(manifest)==REGULAR && resource_manifest(manifest,launcher,&resources,false);
     for (unsigned i=0;complete && i<resources.count;++i) {
+        if (cancel && atomic_load(cancel)) break;
         char target[STORE_PATH];
         complete=bundle_target(directory,resources.rows[i].name,target,false) && file_state(target)==REGULAR;
     }
@@ -136,9 +137,12 @@ static bool run_plan(const char *live, const char *journal, ZipPhase phase, Prog
     return fclose(f)==0 && ok;
 }
 
-static bool bundle_recover_state(const char *live, bool *verify) {
+static bool bundle_recover_state(const char *live, bool *verify, bool *missing) {
     struct stat st;
-    if (lstat(live,&st)) return errno==ENOENT;
+    if (lstat(live,&st)) {
+        if (missing) *missing=errno==ENOENT;
+        return errno==ENOENT;
+    }
     if (!S_ISDIR(st.st_mode)) return false;
     char plan[STORE_PATH], apply[STORE_PATH], done[STORE_PATH], name[STORE_PATH];
     if (!path(plan,"%s/.izstore-zip.plan",live) || !path(apply,"%s/.izstore-zip.apply",live) ||
@@ -179,6 +183,25 @@ static bool unpack_space(uint64_t size, unsigned files, void *context, char *out
     return check_space(bundle->live,size,files,out);
 }
 
+static bool unpack_data(ZipReader *reader, const ZipEntry *entry, const char *scratch,
+                        Progress progress, bool replay, char digest[65], char *out) {
+    FILE *f=scratch ? open_new(scratch) : NULL;
+    if (scratch && !f) return message(out,"Could not create a temporary ZIP file on SD.");
+    DownloadStage transfer = {.output=f,.remaining=entry->bytes};
+    bool hashing = hash_open(&transfer.hash);
+    bool ok = hashing && zip_extract(reader,entry,stage_write,&transfer,replay);
+    if (hashing && !hash_hex(&transfer.hash,digest)) ok=false;
+    if (ok && f) ok=flush(f);
+    if (f && fclose(f)) ok=false;
+    if (!ok) {
+        if (cancelled(progress)) return message(out,"Installation cancelled.");
+        if (transfer.write_failed) return message(out,"Could not write the extracted file to SD. Check free space.");
+        if (!hashing || transfer.hash_failed) return message(out,"Could not verify the extracted file.");
+        snprintf(out,STORE_MESSAGE,"ZIP extraction failed at %.96s. Check the archive and SD card.",entry->name);
+    }
+    return ok;
+}
+
 static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, char *out) {
     Bundle *b=ctx;
     char dest[STORE_PATH], scratch[STORE_PATH], digest[65];
@@ -203,21 +226,15 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
     }
     bool edited=old && strcmp(current,old->digest);
     bool preserved=present && (!old || edited);
-    /* Verify every member while avoiding SD writes for files that stay in place. */
-    FILE *f=preserved ? NULL : open_new(scratch);
-    if (!preserved && !f) return message(out,"Could not create a temporary ZIP file on SD.");
-    DownloadStage transfer = {.output=f,.remaining=entry->bytes};
-    bool hashing = hash_open(&transfer.hash);
-    bool ok = hashing && zip_extract(reader,entry,stage_write,&transfer);
-    if (hashing && !hash_hex(&transfer.hash,digest)) ok=false;
-    if (ok && f) ok=flush(f);
-    if (f && fclose(f)) ok=false;
-    if (!ok) {
-        if (cancelled(b->progress)) return message(out,"Installation cancelled.");
-        if (transfer.write_failed) return message(out,"Could not write the extracted file to SD. Check free space.");
-        if (!hashing || transfer.hash_failed) return message(out,"Could not verify the extracted file.");
-        snprintf(out,STORE_MESSAGE,"ZIP extraction failed at %.96s. Check the archive and SD card.",entry->name);
+    /* Same-sized resources often survive many releases. Verify without
+     * staging first, then replay only if the verified contents differ. */
+    bool compare=old && !edited && (uint64_t)st.st_size==entry->bytes;
+    if (!unpack_data(reader,entry,preserved || compare ? NULL : scratch,b->progress,false,digest,out))
         return false;
+    if (compare && strcmp(current,digest)) {
+        char staged[65];
+        if (!unpack_data(reader,entry,scratch,b->progress,true,staged,out)) return false;
+        if (strcmp(staged,digest)) return message(out,"ZIP changed while extracting a resource.");
     }
     if (entry->launcher) {
         /* Validate and queue the NRO last, after all resources are ready. */
@@ -237,8 +254,8 @@ static bool unpack_entry(ZipReader *reader, const ZipEntry *entry, void *ctx, ch
     /* The receipt owns the last installed digest, even after a local edit. */
     if (!resource_add(&b->after,entry->name,edited ? old->digest : digest))
         return message(out,"Could not track the ZIP resources in memory.");
-    if (edited) return true;
-    return !present || strcmp(current,digest) ? queue_change(b,entry->name,scratch) : erase_regular(scratch);
+    if (edited || (compare && !strcmp(current,digest))) return true;
+    return queue_change(b,entry->name,scratch);
 }
 
 static bool remove_obsolete(Bundle *b) {

@@ -117,6 +117,14 @@ bool store_finish_artwork(Store *store, const atomic_bool *cancel);
 void store_invalidate_artwork(Store *store);
 void store_reuse_artwork(Store *clone, const Store *source);
 bool store_read_artwork_icon(const Store *store, unsigned slot, uint32_t *pixels);
+/* The frame loop can yield while indexing large, unordered thumbnail packs. */
+typedef struct {
+    unsigned *seen, *buckets;
+    unsigned slots, catalog, count, cursor;
+} ArtworkScan;
+typedef enum { ICON_MISSING, ICON_READY, ICON_PENDING } IconResult;
+void store_end_artwork_scan(ArtworkScan *scan);
+IconResult store_step_artwork_icon(const Store *store, unsigned slot, uint32_t *pixels, ArtworkScan *scan);
 unsigned store_read_artwork(const Store *store,
                             uint32_t pixels[][STORE_ICON_SIZE * STORE_ICON_SIZE]);
 #ifdef IZ_STORE_STANDALONE

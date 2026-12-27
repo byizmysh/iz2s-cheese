@@ -1202,14 +1202,31 @@ static void draw_brand(Canvas *canvas, int rail, bool compact) {
     rectangle(canvas,12+inset,100,rail-20-2*inset,1,edge);
 }
 
+/* The original gradient uses only 255 blend factors on each axis. Compute
+ * each span once, then copy the scanline from RAM to the framebuffer. */
+static void draw_background(UiPixel *pixels, unsigned stride) {
+    UiPixel row[SCREEN_WIDTH];
+    int previous=-1;
+    for (int y = 0; y < SCREEN_HEIGHT; ++y) {
+        int factor=255*y/SCREEN_HEIGHT;
+        if (factor!=previous) {
+            uint32_t left=blend(0xff521a62,0xff392154,factor);
+            uint32_t right=blend(0xff59294d,0xff702b21,factor);
+            int x=0;
+            for (int step=0;step<255;++step) {
+                int end=((step+1)*SCREEN_WIDTH+254)/255;
+                uint32_t color=blend(left,right,step);
+                while (x<end) paint(&row[x++],color);
+            }
+            previous=factor;
+        }
+        memcpy(pixels+y*stride,row,sizeof row);
+    }
+}
+
 static void draw_page(UiPixel *pixels, unsigned stride, const Artwork *art, const Store *store, const View *view) {
     Canvas canvas = {pixels,stride,art};
-    for (int y = 0; y < SCREEN_HEIGHT; ++y) {
-        uint32_t left = blend(0xff521a62,0xff392154,(unsigned)(255*y/SCREEN_HEIGHT));
-        uint32_t right = blend(0xff59294d,0xff702b21,(unsigned)(255*y/SCREEN_HEIGHT));
-        for (int x = 0; x < SCREEN_WIDTH; ++x)
-            paint(&pixels[y*stride+x],blend(left,right,(unsigned)(255*x/SCREEN_WIDTH)));
-    }
+    draw_background(pixels,stride);
     int rail = rail_width(view, store);
     bool compact = rail == RAIL_COMPACT;
     rounded(&canvas,12,16,rail-20,625,18,sidebar,bar);

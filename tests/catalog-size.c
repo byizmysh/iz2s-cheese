@@ -20,13 +20,27 @@ int main(int argc, char **argv) {
         copy.apps[count - 1].state = INSTALLED;
         assert(store.apps[count - 1].state != INSTALLED);
         assert(store_read_artwork(&store, NULL) == count);
+        ArtworkScan scan={0};
+        assert(store_step_artwork_icon(&store,0,pixels,&scan)==ICON_PENDING);
+        store_end_artwork_scan(&scan);
+        assert(!scan.seen && !scan.buckets && !scan.cursor);
+        unsigned steps=0;
+        IconResult result;
+        do {
+            result=store_step_artwork_icon(&store,(steps&1) ? 0 : count-1,pixels,&scan);
+            assert(++steps<=count);
+        } while (result==ICON_PENDING);
+        assert(result==ICON_READY && steps>1 && !scan.seen);
+        assert(pixels[0]==0xff336699u+((steps&1) ? count-1 : 0));
+        assert(store_step_artwork_icon(&store,count/2,pixels,&scan)==ICON_READY);
+        assert(pixels[0]==0xff336699u+count/2);
         assert(store_read_artwork_icon(&store, count - 1, pixels));
-        assert(pixels[0] == 0xff336699);
+        assert(pixels[0] == 0xff336699u+count-1);
         assert(store.art_offsets && copy.art_offsets && copy.art_offsets!=store.art_offsets);
         store_reuse_artwork(&copy,&store);
         store_invalidate_artwork(&store);
         assert(store_read_artwork_icon(&copy,0,pixels) && pixels[0]==0xff336699);
-        assert(store_read_artwork_icon(&copy,count-1,pixels) && pixels[0]==0xff336699);
+        assert(store_read_artwork_icon(&copy,count-1,pixels) && pixels[0]==0xff336699u+count-1);
         store_clear(&copy); store_clear(&store);
     }
     free(view.visible);

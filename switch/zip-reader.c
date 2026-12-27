@@ -29,6 +29,7 @@ struct ZipReader {
     uint64_t source_offset;
     Progress progress;
     uint64_t completed, total, remaining;
+    bool replay;
 };
 
 static bool fail(char *out, const char *reason) {
@@ -194,12 +195,14 @@ static size_t write_member(void *opaque, mz_uint64 offset, const void *buffer, s
     if ((reader->progress.cancel && atomic_load(reader->progress.cancel)) ||
         bytes > reader->remaining || !reader->sink(reader->sink_context,buffer,bytes)) return 0;
     reader->remaining -= bytes;
+    if (reader->replay) return bytes;
     reader->completed += bytes;
     if (reader->progress.report)
         reader->progress.report(reader->progress.context,reader->total+reader->completed,2*reader->total);
     return bytes;
 }
-bool zip_extract(ZipReader *reader, const ZipEntry *entry, DownloadSink sink, void *context) {
+bool zip_extract(ZipReader *reader, const ZipEntry *entry, DownloadSink sink, void *context, bool replay) {
+    reader->replay = replay;
     reader->sink = sink;
     reader->sink_context = context;
     reader->remaining = entry->bytes;

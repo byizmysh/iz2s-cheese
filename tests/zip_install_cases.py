@@ -48,7 +48,8 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         assert not list(live.glob('.izstore-z*')) and not (live / '.izstore-member.tmp').exists()
 
     exe2 = nro[:-2] + b'X2'
-    wrap({'res/help.txt': b'help', 'prefs.cfg': b'original', 'old.dat': b'obsolete'})
+    wrap({'res/help.txt': b'help', 'prefs.cfg': b'original', 'old.dat': b'obsolete',
+          'same.dat': b'same', 'changed.dat': b'old!'})
     zipped, direct = zip_rows('1'), direct_rows('2', exe2)
     for rows in (zipped + direct, direct + zipped):
         fetch(rows)
@@ -75,7 +76,9 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert active.read_bytes() == nro and (live / 'res/help.txt').read_bytes() == b'help'
     save.write_bytes(b'user save')
     (live / 'prefs.cfg').write_text('new default')
-    wrap({'res/help.txt': b'new help', 'prefs.cfg': b'new default', 'new.dat': b'new'})
+    unchanged = (live / 'same.dat').stat()
+    wrap({'res/help.txt': b'new help', 'prefs.cfg': b'new default', 'new.dat': b'new',
+          'same.dat': b'same', 'changed.dat': b'new!'})
     fetch(zip_rows('2'))
     assert run('updates').strip() == 'demo'
     os.environ['IZ_STORE_TEST_CANCEL_UNPACK'] = '1'
@@ -87,6 +90,9 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     clean()
     run('install', 'demo')
     assert (live / 'res/help.txt').read_bytes() == b'new help' and (live / 'prefs.cfg').read_text() == 'new default'
+    assert (live/'changed.dat').read_bytes()==b'new!'
+    assert (live/'same.dat').read_bytes()==b'same'
+    assert (live/'same.dat').stat().st_ino==unchanged.st_ino
     assert not (live / 'old.dat').exists() and (live / 'new.dat').read_bytes() == b'new'
     assert not run('updates')
     (live / 'new.dat').unlink()

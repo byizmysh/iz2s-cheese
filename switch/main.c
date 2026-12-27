@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <string.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <unistd.h>
@@ -391,6 +392,7 @@ typedef struct Session {
     Thread thread;
     Store catalogs[2];
     Artwork artwork;
+    ArtworkScan art_scan;
     unsigned active;
     bool touched, check_on_start, dirty;
     bool checking_catalog, checking_release, show_release;
@@ -439,6 +441,7 @@ static void start_queued_install(Session *session, const Store *store) {
 }
 
 static void reset_artwork(Session *session) {
+    store_end_artwork_scan(&session->art_scan);
     memset(session->artwork.used, 0, sizeof session->artwork.used);
     session->cache_next = 0;
 }
@@ -455,6 +458,12 @@ static bool embedded_icon(const Session *session, const App *app, uint32_t *pixe
     return false;
 }
 
+static uint64_t artwork_time_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC,&now)) return 0;
+    return (uint64_t)now.tv_sec*1000000000u+now.tv_nsec;
+}
+
 static void load_artwork(Session *session, const Store *store) {
     if (session->view.screen==DOWNLOADS || (session->view.busy && !session->view.minimized)) return;
     const View *view = &session->view;
@@ -463,6 +472,8 @@ static void load_artwork(Session *session, const Store *store) {
     unsigned end = first + STORE_PAGE_SIZE;
     if (end > view->count) end = view->count;
     if (view->screen != CATALOG) { first = view->cursor; end = view->count ? first + 1 : 0; }
+    uint64_t start=0;
+    unsigned batches=0;
     for (unsigned item = first; item < end; ++item) {
         unsigned index = view->visible[item];
         if (artwork_slot(artwork, index) >= 0) continue;
@@ -476,11 +487,20 @@ static void load_artwork(Session *session, const Store *store) {
             slot = session->cache_next++ % ART_CACHE_SIZE;
         }
         const App *app = &store->apps[index];
-        artwork->used[slot] = true; artwork->indices[slot] = index;
         char folder[STORE_PATH];
         int length = snprintf(folder, sizeof folder, "%s" STORE_DIR, store->root);
         uint32_t *pixels = artwork->icons[slot];
-        artwork->loaded[slot] = store_read_artwork_icon(store, index, pixels) ||
+        /* Yield between batches on slow media. A warm pack can still
+         * populate a page in one frame. Never sleep inside the draw loop. */
+        if (!batches) start=artwork_time_ns();
+        IconResult icon;
+        do {
+            if (batches && (batches>=12 || !start || artwork_time_ns()-start>=4000000)) return;
+            ++batches;
+            icon=store_step_artwork_icon(store,index,pixels,&session->art_scan);
+        } while (icon==ICON_PENDING);
+        artwork->used[slot] = true; artwork->indices[slot] = index;
+        artwork->loaded[slot] = icon==ICON_READY ||
             embedded_icon(session, app, pixels) ||
             (length >= 0 && (size_t)length < sizeof folder && artwork_read_icon(folder, app, pixels)) ||
             store_read_installed_icon(store, app, pixels);
@@ -756,6 +776,7 @@ static void close_session(Session *session) {
         session->view.busy = false;
     }
     for (unsigned i = 0; i < 2; ++i) store_clear(&session->catalogs[i]);
+    store_end_artwork_scan(&session->art_scan);
     store_versions_clear(&session->view.versions);
     free(session->view.visible); session->view.visible = NULL; session->view.visible_capacity = 0;
 }
