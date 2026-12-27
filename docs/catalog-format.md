@@ -25,6 +25,10 @@ Cheese checks enabled online catalogs at launch and on refresh. It follows up to
 
 Keep the records for each build together in this order. Different IZA/NRO apps can share an `IZSTORE2` catalog on Cheese 0.8.0+. Two builds of the same app require at least `IZSTORE3` and Cheese 0.8.2+. Cheese 0.9.0 accepts up to 536,870,912 bytes (512 MiB) for each NRO, IZA, IZA companion, ZIP download and individual expanded file. Catalogs for Cheese 0.8.7 and earlier must use files within 128 MiB. Keep the same ID across updates.
 
+Cheese 1.0 accepts **1 to 4,294,967,295 bytes** per package file, ZIP download and individual extracted file. The total extracted size can be larger. ZIP64 offsets are supported within these limits. Cheese checks free space before downloading and again before extracting while the ZIP is still on disk. Allow extra space for temporary files and the existing installation during updates. A single oversize row can prevent older readers from opening the feed. For clients on 0.9.x, keep the shared feed within 512 MiB per file and put larger packages in a separate optional IZSTORE4 feed for 1.0.
+
+The category field contains a single name of up to 23 bytes. In 1.0, the sidebar combines category names across compatible apps from enabled catalogs, ignoring ASCII case. Common names include **Tools**, **Media**, **Emulators**, **Games**, **Ports**, **Social**, **Network** and **System**. Other names are listed alphabetically after these. Avoid the reserved navigation labels **All apps**, **Installed** and **Updates**.
+
 ### List a ZIP-only NRO release
 
 Publish a direct NRO whenever the upstream release contains one. For a ZIP-only release, select the Switch 2 NRO inside the archive and use the following records. Replace the sizes and digests with real values. The `file` row describes the expanded NRO. The `zip` row describes the complete download and gives the exact, case-sensitive path to the executable inside it.
@@ -49,9 +53,14 @@ Keep the existing `file`, `zip` and `github` rows. Cheese 0.9.5 uses the exact N
 
 | NRO path in the ZIP | What Cheese installs |
 | --- | --- |
+| `sdcard/switch/demo/demo.nro` | In 1.0, selects the SD subtree directly or inside one release folder, such as `demo-1.2/sdcard/`. Files in a sibling PC folder stay out of the installation. |
 | `nx2/switch/sphaira/sphaira.nro` | Selects the `nx2` subtree, strips that prefix and installs `/switch/sphaira/sphaira.nro`. |
 | `switch/kodi.nro` | Keeps the flat executable and recognizes `/switch/kodi/` and an adjacent `/switch/data/` folder. |
 | `switch/retroarch/retroarch_switch.nro` | Preserves the executable name and installs matching resources under `/retroarch/`. |
+
+In 1.0 the short path starting with `sdcard/switch/` is case-sensitive. An exact match takes priority. If several release folders match, specify the full NRO path. For a full path such as `demo-1.2/sdcard/switch/demo/demo.nro`, Cheese can replace the version suffix of the release folder when selecting another GitHub release. The path inside `sdcard/` stays fixed.
+
+For SD layouts, 1.0 keeps plain-text license files under `licenses/` or `license/` and license, copying or notice files under `assets/`. They go into `notices/` inside the app's receipt directory. Cheese skips preview images in `previews/` and `screenshots/` outside the app directory. These exceptions apply only within the selected SD subtree.
 
 Both editions recognize the app folder and data folders named after the app ID, the first app folder under `switch/` or the NRO filename without its extension. These data folders may be at the SD root or under `switch/`. Loose files beside `switch/`, such as PC setup helpers and instructions, are skipped. Cheese rejects files in unrelated folders, protected paths, links, traversal and conflicting files. Archives without a `switch/` component retain app-local extraction.
 

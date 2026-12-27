@@ -413,7 +413,7 @@ static bool body(Reader *reader, const Response *response, uint64_t amount, bool
         return response->counted && response->length <= amount && (!exact || response->length == amount) &&
                receive(reader, response->length, sink, context);
     char text[192];
-    size_t budget = 1024 * 1024;
+    size_t budget = 1024 * 1024 + (size_t)(amount / 128);
     for (;;) {
         uint64_t size;
         if (!line(reader, text, sizeof text, &budget) || !number(text, 16, ';', &size) || size > amount) return false;
@@ -449,6 +449,10 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
     reader->cancel = cancel;
     unsigned timeout = 25000;
     if (mode == RELEASE_GET) timeout = size > 128u * 1024u * 1024u ? 1200000 : 180000;
+    /* Allow slow SD writes and large archives to make steady progress.
+     * Socket timeouts and cancellation still bound a stalled transfer. */
+    if (mode == RELEASE_GET && size > 512u * 1024u * 1024u)
+        timeout += (unsigned)(size / 256u);
     reader->deadline = milliseconds() + timeout;
     char location[LOCATION_MAX], host[64], port[6];
     strcpy(location, url);
@@ -526,7 +530,7 @@ static bool request_url(const char *url, Request mode, uint64_t size, DownloadSi
 
 bool github_download(const char *url, uint64_t size, DownloadSink sink, void *context,
                      const atomic_bool *cancel, char out[DOWNLOAD_MESSAGE]) {
-    if (!size || size > RELEASE_MAX_FILE_BYTES) return error_message(out, "File exceeds the 512 MiB limit or is empty.");
+    if (!size || size > RELEASE_MAX_FILE_BYTES) return error_message(out, "File is empty or exceeds 4294967295 bytes.");
     return request_url(url, RELEASE_GET, size, sink, context, cancel, out);
 }
 

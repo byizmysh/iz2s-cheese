@@ -317,6 +317,10 @@ bool __wrap_github_download(const char *url, uint64_t size, DownloadSink sink, v
         assert not run('load-catalog').strip()
         assert requests.read_text() == ''
         assert cache.read_text() == url + '\n' + initial
+        assert run('defer-refresh').splitlines() == ['Catalog updated. 2 online entries.', 'Before: 1', 'After: 2']
+        assert requests.read_text().splitlines() == [url, url.rsplit('/', 1)[0] + '/artwork.bin']
+        assert artwork_cache.read_bytes() == url.encode() + b'\n' + updated_art
+        requests.write_text('')
         assert '2 online entries, 2 thumbnails.' in run('refresh')
         assert requests.read_text().splitlines() == [url, url.rsplit('/', 1)[0] + '/artwork.bin']
         assert cache.read_text() == url + '\n' + updated_feed

@@ -14,7 +14,41 @@ bool __wrap_github_latest_release(DownloadSink sink, void *context, const atomic
     fclose(f); return ok;
 }
 
+static void category_checks(void) {
+    const char *names[]={"Tools","Media","Emulators","Games","ports","Social","Network",
+                         "System","Utilities","PORTS","Inactive"};
+    App apps[sizeof names/sizeof *names]={0};
+    Store s={.apps=apps,.count=sizeof names/sizeof *names};
+    for (unsigned i=0;i<s.count;++i) {
+        apps[i].package.kind=PACKAGE_NRO;
+        snprintf(apps[i].package.id,sizeof apps[i].package.id,"test-%u",i);
+        strcpy(apps[i].package.category,names[i]);
+    }
+    apps[10].receipt_only=true;
+    View v={0};
+    view_filter(&v,&s);
+    assert(v.count==10 && v.category_count==9);
+    assert(view_input(&v,&s,BTN_L)==NO_JOB && v.count==1 && v.visible[0]==8);
+    assert(view_input(&v,&s,BTN_R)==NO_JOB && !v.filter);
+    assert(view_touch(&v,&s,42,500)==NO_JOB && v.count==2 && v.visible[0]==4);
+    assert(view_touch(&v,&s,42,560)==NO_JOB && v.count==1 && v.visible[0]==5);
+    assert(view_input(&v,&s,BTN_R)==NO_JOB && v.visible[0]==6);
+    view_search(&v,&s,"test-0");
+    assert(!v.filter && v.count==1 && v.visible[0]==0);
+    apps[0].receipt_only=true;
+    view_filter(&v,&s);
+    view_search(&v,&s,"");
+    assert(v.category_count==8 && v.count==1 && v.visible[0]==6);
+    assert(view_input(&v,&s,BTN_ZL)==NO_JOB && v.compact);
+    assert(view_touch(&v,&s,42,445)==NO_JOB && v.count==1 && v.visible[0]==1);
+    s.count=1;
+    view_filter(&v,&s);
+    assert(!v.filter && !v.category_count && !v.count);
+    free(v.visible);
+}
+
 static void navigation_checks(const Store *store) {
+    category_checks();
     View v={0};
     view_filter(&v,store);
     const Screen screens[]={CATALOG,DETAILS,CONFIRM_REMOVE,SETTINGS,CONFIRM_COMPATIBILITY,

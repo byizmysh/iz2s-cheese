@@ -117,7 +117,7 @@ static bool versioned_name(const char *name, const char *original, const char *f
 static bool asset_record(Json asset, const char *url, PackageFile *file) {
     Json size=json_member(asset,"size");
     char digest[80], link[RELEASE_URL_MAX];
-    if (!size.begin || size.end==size.begin || size.end-size.begin>9 ||
+    if (!size.begin || size.end==size.begin || size.end-size.begin>10 ||
         !json_text(json_member(asset,"digest"),digest,sizeof digest) ||
         strncmp(digest,"sha256:",7) || !hexadecimal(digest+7) ||
         !json_text(json_member(asset,"browser_download_url"),link,sizeof link) ||
@@ -135,6 +135,20 @@ static bool json_boolean(Json field, bool *value) {
     else if (field.end-field.begin==5 && !memcmp(field.begin,"false",5)) *value=false;
     else return false;
     return true;
+}
+
+/* Keep an explicit versioned SD wrapper in sync with a chosen GitHub
+ * release, without changing the selected platform or executable name. */
+static bool update_sd_wrapper(const Package *base, Package *result) {
+    const char *member=base->zip_member, *slash=strchr(member,'/');
+    if (!slash || strncmp(slash,"/sdcard/switch/",15)) return true;
+    const char *old=skip_version_prefix(base->version);
+    size_t n=strlen(old);
+    if (!n || (size_t)(slash-member)<=n || strncmp(slash-n,old,n) ||
+        !strchr("-_.vV",slash[-(int)n-1])) return true;
+    int length=snprintf(result->zip_member,sizeof result->zip_member,"%.*s%s%s",
+                        (int)(slash-n-member),member,skip_version_prefix(result->version),slash);
+    return length>0 && (size_t)length<sizeof result->zip_member && zip_safe_path(result->zip_member);
 }
 
 /* The enclosing JSON document is validated before visiting array members. */
@@ -188,6 +202,7 @@ static bool app_release(Json release, const Package *base, Package *result, bool
         found=true;
         strcpy(result->release_url,url);
         if (base->kind==PACKAGE_ZIP_NRO) {
+            if (!update_sd_wrapper(base,result)) return false;
             result->zip_bytes=file.bytes;
             strcpy(result->zip_digest,file.digest);
             /* The verified archive binds the member. Its own digest and size

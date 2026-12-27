@@ -76,6 +76,11 @@ typedef struct {
     unsigned alternative_count;
     unsigned catalog_count;
     char catalog_urls[STORE_MAX_CATALOGS][RELEASE_URL_MAX];
+    /* Thumbnail offsets belong to the reader of this catalog snapshot. */
+    struct ArtworkOffset *art_offsets;
+    unsigned art_capacity;
+    unsigned pending_artwork;
+    bool replace_artwork;
     App update;
     bool update_checked, local_catalog_available;
 } Store;
@@ -86,7 +91,7 @@ typedef struct {
     unsigned count;
     CatalogSource sources[STORE_MAX_CATALOGS];
 } StoreSettings;
-typedef enum { CATALOG_CACHED, CATALOG_CHECK, CATALOG_REFRESH } CatalogRefreshMode;
+typedef enum { CATALOG_CACHED, CATALOG_CHECK, CATALOG_REFRESH, CATALOG_DEFER_ARTWORK=4 } CatalogRefreshMode;
 
 typedef void (*StoreProgress)(void *, uint64_t done, uint64_t total);
 typedef struct { StoreProgress report; void *context; const atomic_bool *cancel; } Progress;
@@ -108,6 +113,9 @@ unsigned store_enabled_online_catalogs(const StoreSettings *settings);
 unsigned store_community_catalog(const StoreSettings *settings);
 bool store_settings_write(const char *root, const StoreSettings *settings, char message[STORE_MESSAGE]);
 bool store_fetch_list(Store *store, StoreSettings *settings, char message[STORE_MESSAGE]);
+bool store_finish_artwork(Store *store, const atomic_bool *cancel);
+void store_invalidate_artwork(Store *store);
+void store_reuse_artwork(Store *clone, const Store *source);
 bool store_read_artwork_icon(const Store *store, unsigned slot, uint32_t *pixels);
 unsigned store_read_artwork(const Store *store,
                             uint32_t pixels[][STORE_ICON_SIZE * STORE_ICON_SIZE]);

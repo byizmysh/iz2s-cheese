@@ -5,11 +5,11 @@ typedef struct {
     bool iza;
 } InstallRef;
 
-typedef struct {
+struct Inventory {
     InstallRef *items;
     unsigned count;
     bool changed;
-} Inventory;
+};
 
 static bool inventory_path(const Store *store, char name[STORE_PATH]) {
     return path(name,"%s" STORE_DIR "/installed-%s.tsv",store->root,
@@ -141,7 +141,7 @@ static bool scan_receipt_dir(const char *directory, const Package *wanted, const
 }
 #endif
 
-static bool saved_installation(const Store *store, const char *directory, const Package *wanted,
+static bool saved_installation(const Store *store, const Inventory *index_cache, const char *directory, const Package *wanted,
                                const char *active, App *receipt) {
     struct stat st;
     if (lstat(directory,&st) || !S_ISDIR(st.st_mode)) return false;
@@ -152,10 +152,15 @@ static bool saved_installation(const Store *store, const char *directory, const 
         receipt_path_matches(directory,active,&receipt->package) &&
         (!exists || (uint64_t)st.st_size==receipt->package.files[0].bytes)) return true;
 
+    /* A catalog pass already owns the registry. Standalone actions still
+     * read it afresh so a stale in-memory reference never controls a write. */
     Inventory inventory={0};
-    if (!inventory_read(store,&inventory)) { free(inventory.items); return false; }
-    int index=inventory_find(&inventory,wanted->id,wanted->kind==PACKAGE_IZM);
-    bool found=index>=0 && read_saved_receipt(directory,wanted,inventory.items[index].digest,receipt) &&
+    if (!index_cache) {
+        if (!inventory_read(store,&inventory)) { free(inventory.items); return false; }
+        index_cache=&inventory;
+    }
+    int index=inventory_find(index_cache,wanted->id,wanted->kind==PACKAGE_IZM);
+    bool found=index>=0 && read_saved_receipt(directory,wanted,index_cache->items[index].digest,receipt) &&
                receipt_path_matches(directory,active,&receipt->package) &&
                (!exists || (uint64_t)st.st_size==receipt->package.files[0].bytes);
     free(inventory.items);
@@ -180,7 +185,7 @@ static void inventory_append_app(Store *store, const App *receipt, bool verify) 
     app.receipt_only=true;
     app.catalog=LOCAL_CATALOG;
     app.icon=(int)store->count;
-    refresh_app(store,&app,verify,NULL,NULL);
+    refresh_app(store,NULL,&app,verify,NULL,NULL);
     if (app.state!=INSTALLED && app.state!=REPAIR_AVAILABLE) return;
     App *next=realloc(store->apps,((size_t)store->count+1)*sizeof *next);
     if (!next) return;
@@ -193,7 +198,7 @@ static void learn_cached_installs(Store *store, Inventory *inventory, const Stor
     for (unsigned j=0;j<feed->count && !(cancel && atomic_load(cancel));++j) {
         App app=feed->apps[j], receipt={0};
         if (catalog_has_app(store,app.package.id,app.package.kind==PACKAGE_IZM)) continue;
-        refresh_app(store,&app,true,&receipt,cancel);
+        refresh_app(store,NULL,&app,true,&receipt,cancel);
         if (!receipt.package.count) continue;
         if (registry_ok) inventory_add(inventory,receipt.package.id,receipt.package.kind==PACKAGE_IZM,
                                        receipt.package.files[0].digest);
@@ -210,7 +215,7 @@ void store_remember_legacy(const Store *store, const atomic_bool *cancel) {
             App app=store->apps[i], receipt={0};
             bool iza=app.package.kind==PACKAGE_IZM;
             if (app.state!=EXTERNAL || inventory_find(&inventory,app.package.id,iza)>=0) continue;
-            refresh_app(store,&app,true,&receipt,cancel);
+            refresh_app(store,NULL,&app,true,&receipt,cancel);
             if (receipt.package.count)
                 inventory_add(&inventory,receipt.package.id,iza,receipt.package.files[0].digest);
         }
@@ -222,9 +227,10 @@ void store_remember_legacy(const Store *store, const atomic_bool *cancel) {
 void store_inventory(Store *store, bool verify, const atomic_bool *cancel) {
     Inventory inventory={0};
     bool registry_ok=inventory_read(store,&inventory);
+    if (!registry_ok) inventory.count=0;
     for (unsigned i=0;i<store->count && !(cancel && atomic_load(cancel));++i) {
         App receipt={0};
-        refresh_app(store,&store->apps[i],verify,&receipt,cancel);
+        refresh_app(store,&inventory,&store->apps[i],verify,&receipt,cancel);
         if (registry_ok && receipt.package.count)
             inventory_add(&inventory,receipt.package.id,receipt.package.kind==PACKAGE_IZM,
                           receipt.package.files[0].digest);

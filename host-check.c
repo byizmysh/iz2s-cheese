@@ -56,6 +56,23 @@ int main(int argc, char **argv) {
         puts(message);
         return ok ? 0 : 1;
     }
+    if (!strcmp(command, "defer-refresh")) {
+        if (!store_refresh_catalog(&store,argv[1],&view.settings,CATALOG_REFRESH|CATALOG_DEFER_ARTWORK,NULL,message))
+            return 1;
+        Store worker={0};
+        if (!store.pending_artwork || !store_clone(&worker,&store)) return 2;
+        atomic_bool cancel=true;
+        if (store_finish_artwork(&worker,&cancel) || worker.pending_artwork!=store.pending_artwork) return 3;
+        printf("%s\nBefore: %u\n",message,store_read_artwork(&store,NULL));
+        atomic_store(&cancel,false);
+        bool changed=store_finish_artwork(&worker,&cancel);
+        if (changed) store_invalidate_artwork(&store);
+        if (worker.pending_artwork || store_finish_artwork(&worker,NULL)) return 4;
+        printf("After: %u\n",store_read_artwork(&store,NULL));
+        store_clear(&worker);
+        store_clear(&store);
+        return 0;
+    }
     if (!strcmp(command, "artwork")) {
         printf("%u\n", store_read_artwork(&store, NULL));
         return 0;

@@ -28,7 +28,7 @@ typedef struct {
     VersionList *versions;
     Package selection;
     Command command;
-    atomic_bool done, cancel;
+    atomic_bool done, cancel, new_artwork;
     atomic_uint percent;
     bool ok, result_ready;
     char message[STORE_MESSAGE];
@@ -109,20 +109,28 @@ void iz_store_run_task(void *context) {
     if (task->command == CACHED_START) {
         task->ok=store_load(task->result,SD_ROOT,task->message);
         task->result_ready=true;
-        network_status(task);
+    } else if (task->command == VERIFY_INSTALLS) {
+        task->ok=store_clone(task->result,task->current);
+        if (!task->ok) { atomic_store(&task->done,true); return; }
+        if (!task->network[0]) network_status(task);
+        if (store_finish_artwork(task->result,&task->cancel)) atomic_store(&task->new_artwork,true);
+        store_inventory(task->result,true,&task->cancel);
+        task->result_ready=!atomic_load(&task->cancel);
     } else if (task->command == REFRESH || task->command == LOAD_CATALOG ||
                task->command == OPEN_CATALOGS || task->command == BACKGROUND_CATALOGS) {
         CatalogRefreshMode mode = CATALOG_CACHED;
         if (task->command == REFRESH) mode = CATALOG_REFRESH;
         if (task->command == OPEN_CATALOGS || task->command==BACKGROUND_CATALOGS) mode = CATALOG_CHECK;
-        if (task->current->count) store_remember_legacy(task->current,&task->cancel);
-        task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings, mode, &task->cancel, task->message);
+        if (task->command==BACKGROUND_CATALOGS && task->current->count)
+            store_remember_legacy(task->current,&task->cancel);
+        task->ok = store_refresh_catalog(task->result, SD_ROOT, &task->settings,
+                                         mode | CATALOG_DEFER_ARTWORK, &task->cancel, task->message);
         /* A failed refresh without usable cache must not blank a working list.
          * Applying new settings may legitimately disable every source. */
         task->result_ready = task->ok || task->result->count || task->command==LOAD_CATALOG ||
                              !task->current->count;
         store_restore_sources(task->result,task->current);
-        store_inventory(task->result,true,&task->cancel);
+        store_inventory(task->result,false,&task->cancel);
         if (task->current->update_checked && !store_show_update(task->result,&task->current->update)) {
             task->ok = false;
             snprintf(task->message,sizeof task->message,"Not enough memory to display the update.");
@@ -141,12 +149,11 @@ void iz_store_run_task(void *context) {
         if (task->command == FETCH_LIST || task->command == STARTUP_CHECK) {
             store_clear(task->result);
             snprintf(task->result->root, sizeof task->result->root, "%s", SD_ROOT);
-            if (task->current->count) store_remember_legacy(task->current,&task->cancel);
-            task->ok = store_refresh_catalog(task->result,SD_ROOT,&task->settings,CATALOG_REFRESH,
+            task->ok = store_refresh_catalog(task->result,SD_ROOT,&task->settings,CATALOG_REFRESH | CATALOG_DEFER_ARTWORK,
                                              &task->cancel,task->message);
             task->result_ready = task->ok || task->result->count;
             store_restore_sources(task->result,task->current);
-            store_inventory(task->result,true,&task->cancel);
+            store_inventory(task->result,false,&task->cancel);
             if (task->current->update_checked) store_show_update(task->result,&task->current->update);
             if (task->command == STARTUP_CHECK) write_report(task, task->message);
         }
@@ -232,7 +239,8 @@ static bool start_task_for_app(Task *task, Thread *thread, View *view, const Sto
         result = threadStart(thread);
         if (R_FAILED(result)) threadClose(thread);
     }
-    if (command == AUTO_UPDATE_CHECK || command==BACKGROUND_CATALOGS) return R_SUCCEEDED(result);
+    if (command == AUTO_UPDATE_CHECK || command==BACKGROUND_CATALOGS || command==VERIFY_INSTALLS)
+        return R_SUCCEEDED(result);
     view->busy = R_SUCCEEDED(result);
     view->versions_loading = view->busy && command==LOAD_VERSIONS;
     view->failure = R_FAILED(result);
@@ -386,7 +394,7 @@ typedef struct Session {
     unsigned active;
     bool touched, check_on_start, dirty;
     bool checking_catalog, checking_release, show_release;
-    bool startup_catalog_due, startup_release_due;
+    bool startup_catalog_due, startup_release_due, verify_due;
     Command pending;
     const unsigned char *art_records;
     unsigned art_count;
@@ -495,6 +503,11 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
     Task *task = &session->task;
     Store *catalogs = session->catalogs;
     Store *store = &catalogs[session->active];
+    if (atomic_exchange(&task->new_artwork,false)) {
+        store_invalidate_artwork(store);
+        reset_artwork(session);
+        session->dirty=true;
+    }
     /* Keep a visible catalog immutable until the background worker finishes.
      * Dialogs keep their original app and an explicit action takes precedence. */
     if (session->checking_catalog && atomic_load(&task->done)) {
@@ -502,7 +515,12 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
             threadWaitForExit(&session->thread);
             threadClose(&session->thread);
             session->checking_catalog=false;
-            session->startup_catalog_due=atomic_load(&task->cancel);
+            if (task->command==VERIFY_INSTALLS) {
+                /* An install can interrupt verification after artwork was
+                 * published. Retry only the unfinished sources afterwards. */
+                if (task->ok) store->pending_artwork=task->result->pending_artwork;
+                session->verify_due=true;
+            } else session->startup_catalog_due=atomic_load(&task->cancel);
             view->busy=false;
             if (session->pending!=NO_JOB) {
                 start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],session->pending);
@@ -537,13 +555,17 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         bool app_action = task->command == INSTALL || task->command == UPDATE_STORE || task->command == REMOVE;
         bool changed = task->result_ready && task->command != CHECK_NETWORK &&
                        (task->command != BACKGROUND_CATALOGS || !atomic_load(&task->cancel));
+        /* These jobs clone the list in slot order. Reuse the UI's index
+         * only once the worker can no longer read either snapshot. */
+        if (changed && (app_action || task->command==VERIFY_INSTALLS || task->command==CHECK_STORE_UPDATE))
+            store_reuse_artwork(task->result,store);
         if (changed) session->active ^= 1u;
         store = &catalogs[session->active];
         if (changed && task->command == CHECK_STORE_UPDATE) {
             session->show_release = true;
             session->startup_release_due = false;
         }
-        if (changed && !app_action) reset_artwork(session);
+        if (changed && !app_action && task->command!=VERIFY_INSTALLS) reset_artwork(session);
         if (changed && app_action && task->command != UPDATE_STORE) {
             int slot = artwork_slot(&session->artwork, (unsigned)(task->app - task->current->apps));
             if (slot >= 0) session->artwork.used[slot] = false;
@@ -570,16 +592,19 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                 view->version_row=view->versions.next_page ? view->versions.count : view->versions.count-1;
         }
         view->busy = false;
-        view->failure = !task->ok && !atomic_load(&task->cancel);
+        if (task->command!=VERIFY_INSTALLS)
+            view->failure = !task->ok && !atomic_load(&task->cancel);
         view->cancellable = false;
         view->minimized = false;
-        snprintf(view->message, sizeof view->message, "%s", task->message);
+        if (task->command!=VERIFY_INSTALLS)
+            snprintf(view->message, sizeof view->message, "%s", task->message);
         snprintf(view->network, sizeof view->network, "%s", task->network);
         snprintf(view->addresses, sizeof view->addresses, "%s", task->addresses);
         snprintf(view->github, sizeof view->github, "%s", task->github);
         if (task->command == REFRESH || task->command == LOAD_CATALOG || task->command == OPEN_CATALOGS ||
             task->command == BACKGROUND_CATALOGS || task->command == FETCH_LIST || task->command == STARTUP_CHECK) {
             view->settings = task->settings;
+            if (changed) session->verify_due=store->count!=0 || task->command==LOAD_CATALOG;
             if (view->catalog_row > view->settings.count)
                 view->catalog_row = view->settings.count;
         }
@@ -607,7 +632,9 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
                 session->check_on_start=false;
                 view->screen=SETTINGS;
                 start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],STARTUP_CHECK);
-            } else if (store->count || !store_enabled_online_catalogs(&view->settings)) {
+            } else if (!store_enabled_online_catalogs(&view->settings)) {
+                session->verify_due=true;
+            } else if (store->count) {
                 session->startup_catalog_due=true;
             } else {
                 start_task(task,&session->thread,view,store,&catalogs[session->active ^ 1u],OPEN_CATALOGS);
@@ -616,7 +643,7 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         session->dirty = true;
     }
     /* Keep a confirmed action bound to the exact card the user saw. */
-    if (!view->busy && !install_queue_waiting(&view->downloads) && session->show_release &&
+    if (!view->busy && !session->checking_catalog && !install_queue_waiting(&view->downloads) && session->show_release &&
         (view->screen == CATALOG || view->screen == SETTINGS)) {
         char selected[sizeof ((Package *)0)->id] = "";
         if (view->count) strcpy(selected,store->apps[view->visible[view->cursor]].package.id);
@@ -705,6 +732,9 @@ static bool tick_session(Session *session, unsigned pressed, bool touching, int 
         } else if (session->startup_catalog_due) {
             session->startup_catalog_due = false;
             session->checking_catalog=start_task(task,&session->thread,view,store,next,BACKGROUND_CATALOGS);
+        } else if (session->verify_due) {
+            session->verify_due=false;
+            session->checking_catalog=start_task(task,&session->thread,view,store,next,VERIFY_INSTALLS);
         }
     }
     load_artwork(session, store);

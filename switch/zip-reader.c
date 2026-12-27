@@ -211,15 +211,70 @@ static int entry_order(const void *a, const void *b) {
     return compare_file_names(((const ZipEntry *)a)->name, ((const ZipEntry *)b)->name, true);
 }
 
+/* Only the explicit sdcard/switch/... shorthand permits a publisher
+ * wrapper. An exact path always wins, and two possible wrappers are ambiguous. */
+static bool sd_selection(ZipReader *reader, const char *requested, char selected[256], char *out) {
+    strcpy(selected,requested);
+    if (strncmp(requested,"sdcard/switch/",14)) return true;
+    unsigned matches=0;
+    for (unsigned i=0;i<reader->archive.m_total_files;++i) {
+        mz_zip_archive_file_stat stat;
+        if (!mz_zip_reader_file_stat(&reader->archive,i,&stat)) return fail(out,"Invalid ZIP entry.");
+        if (stat.m_is_directory) continue;
+        const char *name=stat.m_filename;
+        while (!strncmp(name,"./",2)) name+=2;
+        if (!strcmp(name,requested)) {
+            strcpy(selected,requested);
+            return true;
+        }
+        const char *slash=strchr(name,'/');
+        if (slash && !strcmp(slash+1,requested) && zip_safe_path(name)) {
+            strcpy(selected,name);
+            ++matches;
+        }
+    }
+    return matches<=1 || fail(out,"Multiple sdcard folders match. Specify the full NRO path in the catalog.");
+}
+
+/* Preserve publisher notices alongside the receipt, never in shared SD
+ * folders. Do not treat arbitrary assets or programs as documentation. */
+static bool package_notice(const char *relative, char dest[257]) {
+    const char *leaf=strrchr(relative,'/');
+    if (!leaf || !zip_sd_path(relative)) return false;
+    ++leaf;
+    const char *ext=strrchr(leaf,'.');
+    if (ext && strcasecmp(ext,".txt") && strcasecmp(ext,".md") && strcasecmp(ext,".rst")) return false;
+    bool license=below(relative,"licenses") || below(relative,"license");
+    if (!license && below(relative,"assets")) {
+        for (const char *s=leaf;*s;++s)
+            if (!strncasecmp(s,"license",7) || !strncasecmp(s,"notice",6) || !strncasecmp(s,"copying",7))
+                license=true;
+    }
+    if (!license) return false;
+    int len=snprintf(dest,257,"notices/%s",relative);
+    return len>0 && len<256 && zip_safe_path(dest);
+}
+
+static bool package_preview(const char *relative) {
+    const char *ext=strrchr(relative,'.');
+    return ext && (below(relative,"previews") || below(relative,"screenshots")) &&
+           (!strcasecmp(ext,".png") || !strcasecmp(ext,".jpg") ||
+            !strcasecmp(ext,".jpeg") || !strcasecmp(ext,".webp"));
+}
+
 static bool collect_members(ZipReader *reader, const Package *p, const char *launcher,
                             ZipEntry *entries, unsigned *count, char *out) {
     const char *slash = strrchr(p->zip_member,'/');
     size_t prefix = slash ? (size_t)(slash+1-p->zip_member) : 0;
     bool sd=p->sd_layout;
+    char selected[sizeof p->zip_member];
+    const char *wanted=p->zip_member;
     if (sd) {
-        const char *member=zip_sd_member(p->zip_member);
+        if (!sd_selection(reader,wanted,selected,out)) return false;
+        wanted=selected;
+        const char *member=zip_sd_member(wanted);
         if (!member) return fail(out,"Missing switch folder in the selected ZIP path.");
-        prefix=(size_t)(member-p->zip_member);
+        prefix=(size_t)(member-wanted);
     }
     unsigned launchers = 0;
     for (unsigned i=0; i<reader->archive.m_total_files; ++i) {
@@ -227,6 +282,12 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
         if (!mz_zip_reader_file_stat(&reader->archive,i,&stat) ||
             mz_zip_reader_get_filename(&reader->archive,i,NULL,0) != strlen(stat.m_filename)+1)
             return fail(out,"Invalid ZIP filename.");
+        /* file_stat resolves ZIP64 markers for sizes and offsets separately.
+         * Every local record must fit before the central directory. */
+        uint64_t end=reader->archive.m_central_directory_file_ofs;
+        if (stat.m_local_header_ofs>end || end-stat.m_local_header_ofs<MZ_ZIP_LOCAL_DIR_HEADER_SIZE ||
+            stat.m_comp_size>end-stat.m_local_header_ofs-MZ_ZIP_LOCAL_DIR_HEADER_SIZE)
+            return fail(out,"Invalid ZIP entry offset or compressed size.");
         char *name = stat.m_filename;
         size_t n = strlen(name);
         if (stat.m_is_directory && n && name[n-1]=='/') name[--n]=0;
@@ -236,8 +297,8 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
         unsigned type = (stat.m_external_attr >> 16) & 0170000;
         if (!zip_safe_path(name) || (type && type != (stat.m_is_directory ? 0040000u : 0100000u)) ||
             stat.m_is_encrypted || !stat.m_is_supported || stat.m_uncomp_size > RELEASE_MAX_FILE_BYTES)
-            return fail(out,"Unsafe path, unsupported entry or file over 512 MiB in ZIP.");
-        if (strncmp(name,p->zip_member,prefix)) {
+            return fail(out,"Unsafe path, unsupported entry or file over 4294967295 bytes in ZIP.");
+        if (strncmp(name,wanted,prefix)) {
             if (sd || stat.m_is_directory || omit_document(name)) continue;
             return fail(out,"ZIP contains resources outside the app folder.");
         }
@@ -247,7 +308,8 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
         /* SD-layout packages may include PC tools and instructions beside
          * switch/. Only members inside the app's SD directories are installed. */
         if (sd && !strchr(relative,'/')) continue;
-        bool main = !strcmp(name,p->zip_member);
+        bool main = !strcmp(name,wanted);
+        if (sd && !main && !data_allowed(p,relative) && package_preview(relative)) continue;
         if (main) {
             if (stat.m_is_directory || !stat.m_uncomp_size ||
                 (p->files[0].bytes && stat.m_uncomp_size != p->files[0].bytes))
@@ -257,7 +319,8 @@ static bool collect_members(ZipReader *reader, const Package *p, const char *lau
         ZipEntry *entry = &entries[(*count)++];
         if (main) strcpy(entry->name,launcher);
         else if (sd) {
-            if (!data_allowed(p,relative) || !sd_name(p,relative,entry->name)) {
+            if (data_allowed(p,relative) ? !sd_name(p,relative,entry->name) :
+                !package_notice(relative,entry->name)) {
                 snprintf(out,STORE_MESSAGE,"ZIP path outside recognized app folders: %.108s",relative);
                 return false;
             }

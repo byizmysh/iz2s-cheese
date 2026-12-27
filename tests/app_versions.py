@@ -176,6 +176,30 @@ def verify(run, source, release, url, nro, install_root, standalone):
         for page in (latest, first, second):
             page.unlink()
 
+    # The enclosing release directory changes, but the chosen SD path stays fixed.
+    rows, _, _ = build('3.0', True)
+    sd_path = 'sdcard/switch/version-test/version-test.nro'
+    source.write_text('IZSTORE4\n' + rows.replace('app/test.nro', 'demo-3.0/' + sd_path))
+    run('fetch-list', url)
+    _, meta, binary = build('3.1', True)
+    asset, = meta['assets']
+    for size, count in [(1363198599, 2), (4294967295, 2), (4294967296, 1)]:
+        first.write_text(json.dumps([dict(meta, assets=[dict(asset, size=size)])]))
+        assert len(run('versions', app).splitlines()) == count
+    archive_path = release / asset['name']
+    with ZipFile(archive_path, 'w', compression=ZIP_DEFLATED) as archive:
+        archive.writestr('demo-3.1/' + sd_path, binary)
+        archive.writestr('demo-3.1/pc/readme.txt', 'PC only')
+    asset.update(size=archive_path.stat().st_size,
+                 digest='sha256:' + sha256(archive_path.read_bytes()).hexdigest())
+    latest.write_text(json.dumps(meta))
+    assert 'Installed 3.1' in run('install', app)
+    sd = install_root.parent if standalone else install_root.parent.parent
+    assert (sd / 'switch/version-test/version-test.nro').read_bytes() == binary
+    run('remove', app)
+    latest.unlink()
+    first.unlink()
+
     # Two tags can have the exact same binary. Version and rollback state
     # must still change, including after a cold start.
     first_release, _, binary = build('1.0')

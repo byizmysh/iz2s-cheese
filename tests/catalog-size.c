@@ -22,6 +22,11 @@ int main(int argc, char **argv) {
         assert(store_read_artwork(&store, NULL) == count);
         assert(store_read_artwork_icon(&store, count - 1, pixels));
         assert(pixels[0] == 0xff336699);
+        assert(store.art_offsets && copy.art_offsets && copy.art_offsets!=store.art_offsets);
+        store_reuse_artwork(&copy,&store);
+        store_invalidate_artwork(&store);
+        assert(store_read_artwork_icon(&copy,0,pixels) && pixels[0]==0xff336699);
+        assert(store_read_artwork_icon(&copy,count-1,pixels) && pixels[0]==0xff336699);
         store_clear(&copy); store_clear(&store);
     }
     free(view.visible);

@@ -1,7 +1,9 @@
 #include "ui.h"
 #include "github-mark.h"
+#include "name-order.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 
 static bool outstanding(const Download *job) {
@@ -80,7 +82,9 @@ enum { DOWNLOAD_ROWS = 5, DOWNLOAD_Y = 150, DOWNLOAD_STEP = 65 };
 enum { FOOTER_BACK_X = 960, FOOTER_EXIT_X = 1170 };
 
 enum { FILTER_ALL, FILTER_INSTALLED, FILTER_UPDATES, FILTER_TOOLS,
-    FILTER_MEDIA, FILTER_EMULATORS, FILTER_GAMES, FILTERS };
+    FILTER_MEDIA, FILTER_EMULATORS, FILTER_GAMES, FILTER_PORTS, FILTER_SOCIAL,
+    FILTER_NETWORK, FILTER_SYSTEM, FILTER_CUSTOM, FILTER_MORE };
+enum { PINNED_FILTERS = 3, CATEGORY_PAGE = 5 };
 enum { PAGE_SIZE = STORE_PAGE_SIZE, CARD_X = 272, CARD_Y = 142, CARD_H = 302, CARD_GAP = 14 };
 enum { PAGE_Y = 585, PAGE_PREV_X = 992, PAGE_NEXT_X = 1182, PAGE_BUTTON_W = 52, PAGE_BUTTON_H = 42 };
 enum { RAIL_FULL = 246, RAIL_COMPACT = 82 };
@@ -92,9 +96,41 @@ enum {
 };
 enum { SMALL, NORMAL, MEDIUM, LARGE };
 
-static const char filters[FILTERS][12] = {
-    "All apps", "Installed", "Updates", "Tools", "Media", "Emulators", "Games"
+static const char filters[FILTER_CUSTOM][12] = {
+    "All apps", "Installed", "Updates", "Tools", "Media", "Emulators", "Games",
+    "Ports", "Social", "Network", "System"
 };
+
+static const char *filter_name(const View *view, unsigned index) {
+    if (index<PINNED_FILTERS) return filters[index];
+    index-=PINNED_FILTERS;
+    return index<view->category_count ? view->categories[index].name : filters[FILTER_ALL];
+}
+
+/* Keep the first three actions pinned. The last slot pages through additional
+ * categories on touch screens, while L/R always cycles the entire list. */
+static unsigned rail_start(const View *view) {
+    if (view->category_count<=CATEGORY_PAGE+1 || view->filter<PINNED_FILTERS) return 0;
+    return (view->filter-PINNED_FILTERS)/CATEGORY_PAGE*CATEGORY_PAGE;
+}
+
+static unsigned rail_rows(const View *view) {
+    if (view->category_count<=CATEGORY_PAGE+1) return PINNED_FILTERS+view->category_count;
+    unsigned left=view->category_count-rail_start(view);
+    return PINNED_FILTERS+(left<CATEGORY_PAGE ? left : CATEGORY_PAGE)+1;
+}
+
+static bool more_row(const View *view, unsigned row) {
+    return view->category_count>CATEGORY_PAGE+1 && row+1==rail_rows(view);
+}
+
+static unsigned rail_filter(const View *view, unsigned row) {
+    if (row<PINNED_FILTERS) return row;
+    unsigned start=rail_start(view);
+    if (!more_row(view,row)) return start+row;
+    unsigned next=start+CATEGORY_PAGE;
+    return PINNED_FILTERS+(next<view->category_count ? next : 0);
+}
 #ifdef IZ_STORE_VERSION
 static const char build_version_label[] = "Version " IZ_STORE_VERSION;
 #else
@@ -460,6 +496,31 @@ static void category_icon(Canvas *canvas, unsigned filter, int x, int y, uint32_
             rectangle(canvas,x+7,y+8,2,6,color);
             rectangle(canvas,x+14,y+10,2,2,color);
             rectangle(canvas,x+17,y+12,2,2,color);
+            break;
+        case FILTER_PORTS:
+            icon_path(canvas,x,y,(const uint8_t[][2]){{12,3},{3,3},{3,21},{21,21},{21,12}},5,color);
+            icon_path(canvas,x,y,(const uint8_t[][2]){{10,14},{21,3},{15,3},{21,3},{21,9}},5,color);
+            break;
+        case FILTER_SOCIAL:
+            icon_path(canvas,x,y,(const uint8_t[][2]){{2,3},{22,3},{22,17},{12,17},{6,22},{6,17},{2,17},{2,3}},8,color);
+            for (int i=6;i<19;i+=5) rectangle(canvas,x+i,y+9,2,2,color);
+            break;
+        case FILTER_NETWORK:
+            outline(canvas,x+9,y+1,6,6,2,color);
+            outline(canvas,x+2,y+16,6,6,2,color);
+            outline(canvas,x+16,y+16,6,6,2,color);
+            rectangle(canvas,x+11,y+7,2,5,color);
+            icon_path(canvas,x,y,(const uint8_t[][2]){{5,16},{5,11},{19,11},{19,16}},4,color);
+            break;
+        case FILTER_SYSTEM:
+            for (int i=0;i<3;++i) {
+                int top=y+4+7*i;
+                rectangle(canvas,x+2,top,20,2,color);
+                rectangle(canvas,x+(i==1?14:6),top-2,4,6,color);
+            }
+            break;
+        case FILTER_MORE:
+            for (int i=3;i<=17;i+=7) rounded(canvas,x+i,y+10,4,4,2,color,color);
             break;
     }
 }
@@ -1154,14 +1215,25 @@ static void draw_page(UiPixel *pixels, unsigned stride, const Artwork *art, cons
     rounded(&canvas,12,16,rail-20,625,18,sidebar,bar);
     draw_brand(&canvas,rail,compact);
     if (view->screen == CATALOG && store->count) {
-        for (unsigned i = 0; i < FILTERS; ++i) {
+        for (unsigned i = 0; i < rail_rows(view); ++i) {
             int y = RAIL_ROW_Y + (int)i*RAIL_ROW_STEP;
-            bool active = view->filter == i;
+            unsigned index=rail_filter(view,i);
+            bool more=more_row(view,i);
+            bool active = !more && view->filter == index;
             uint32_t color = active ? background : muted;
             if (active) rounded(&canvas,compact?18:RAIL_ROW_X,y,rail-(compact?32:RAIL_ROW_X+RAIL_ROW_RIGHT_INSET),
                                 RAIL_ROW_H,10,accent,accent);
-            category_icon(&canvas,i,compact?31:33,y+10,color);
-            if (!compact) label(&canvas,70,y+8,rail-90,NORMAL,color,filters[i]);
+            unsigned icon=more ? FILTER_MORE : index<PINNED_FILTERS ? index : view->categories[index-PINNED_FILTERS].icon;
+            const char *name=more ? "More" : filter_name(view,index);
+            if (icon==FILTER_CUSTOM) {
+                char initials[]={name[0],name[1],0};
+                int center=compact?43:45;
+                label(&canvas,center-text_width(&canvas,SMALL,initials)/2,y+10,38,SMALL,color,initials);
+            } else category_icon(&canvas,icon,compact?31:33,y+10,color);
+            if (!compact) {
+                bool small=text_width(&canvas,NORMAL,name)>rail-90;
+                label(&canvas,70,y+(small?10:8),rail-90,small?SMALL:NORMAL,color,name);
+            }
             if (i == FILTER_UPDATES) {
                 for (unsigned j = 0; j < store->count; ++j) {
                     if (!has_update_action(store->apps[j].state)) continue;
@@ -1195,7 +1267,9 @@ static void draw_page(UiPixel *pixels, unsigned stride, const Artwork *art, cons
     else if (app && view->screen != CATALOG) detail(&canvas,store,app,view);
     else {
         int left = catalog_x(rail), width = card_width(left);
-        label(&canvas,left,view->search[0]?24:42,SEARCH_X-left-20,LARGE,ink,filters[view->filter]);
+        const char *heading=filter_name(view,view->filter);
+        label(&canvas,left,view->search[0]?24:42,SEARCH_X-left-20,
+              text_width(&canvas,LARGE,heading)>SEARCH_X-left-20 ? MEDIUM : LARGE,ink,heading);
         if (view->search[0] && store->count) {
             char results[32];
             snprintf(results,sizeof results,"%u %s",view->count,view->count == 1 ? "match" : "matches");
@@ -1346,16 +1420,58 @@ void view_draw(UiPixel *pixels, unsigned stride, const Artwork *art, const Store
     action_button(&canvas,644,415,300,"B","Stay",true);
 }
 
-static bool selected_filter(unsigned filter, const App *app) {
-    if (app->receipt_only && filter!=FILTER_INSTALLED) return false;
-    switch (filter) {
+static bool compatible_app(const App *app) {
+#ifdef IZ_STORE_STANDALONE
+    if (app->package.kind==PACKAGE_IZM) return false;
+    return strcmp(app->package.id,"iz2s-cheese") || app->package.kind==PACKAGE_NRO;
+#else
+    return strcmp(app->package.id,"iz2s-cheese") || app->package.kind==PACKAGE_IZM;
+#endif
+}
+
+static int category_order(const void *a, const void *b) {
+    const Category *left=a, *right=b;
+    if (left->icon!=right->icon) return (int)left->icon-(int)right->icon;
+    return compare_file_names(left->name,right->name,true);
+}
+
+static unsigned restore_filter(const View *view, unsigned previous, const char *name) {
+    if (previous<PINNED_FILTERS) return previous;
+    for (unsigned i=0;i<view->category_count;++i)
+        if (!strcasecmp(name,view->categories[i].name)) return PINNED_FILTERS+i;
+    return FILTER_ALL;
+}
+
+static void collect_categories(View *view, const Store *store) {
+    unsigned count=0;
+    for (unsigned i=0;i<store->count;++i) {
+        const App *app=&store->apps[i];
+        const char *name=app->package.category;
+        if (app->receipt_only || !compatible_app(app) || !*name) continue;
+        unsigned icon=0;
+        while (icon<FILTER_CUSTOM && strcasecmp(name,filters[icon])) ++icon;
+        if (icon<PINNED_FILTERS) continue;
+        Category *item=&view->categories[count++];
+        item->icon=icon;
+        strcpy(item->name,icon<FILTER_CUSTOM ? filters[icon] : name);
+    }
+    if (count>1) qsort(view->categories,count,sizeof(Category),category_order);
+    unsigned unique=0;
+    for (unsigned i=0;i<count;++i) {
+        if (unique && !category_order(view->categories+i,view->categories+unique-1)) continue;
+        if (unique!=i) view->categories[unique]=view->categories[i];
+        ++unique;
+    }
+    view->category_count=unique;
+}
+
+static bool selected_filter(const View *view, const App *app) {
+    if (app->receipt_only && view->filter!=FILTER_INSTALLED) return false;
+    switch (view->filter) {
         case FILTER_INSTALLED: return installed_state(app->state);
         case FILTER_UPDATES: return has_update_action(app->state);
-        case FILTER_TOOLS: return !strcmp(app->package.category,"Tools");
-        case FILTER_MEDIA: return !strcmp(app->package.category,"Media");
-        case FILTER_EMULATORS: return !strcmp(app->package.category,"Emulators");
-        case FILTER_GAMES: return !strcmp(app->package.category,"Games");
-        default: return true;
+        case FILTER_ALL: return true;
+        default: return !strcasecmp(app->package.category,filter_name(view,view->filter));
     }
 }
 
@@ -1422,29 +1538,38 @@ void view_search(View *view, const Store *store, const char *query) {
     if (clearing) view_focus_app(view,store,view->search_origin_id);
 }
 
-void view_filter(View *view, const Store *store) {
-    view->count = 0;
-    if (view->visible_capacity < store->count) {
-        unsigned *next = malloc((size_t)store->count * sizeof *next);
-        if (!next) { view->cursor = 0; view->failure = true; snprintf(view->message, sizeof view->message, "Not enough memory to display catalog."); return; }
-        free(view->visible); view->visible = next; view->visible_capacity = store->count;
-    }
-    for (unsigned i = 0; i < store->count; ++i)
-        if (
-#ifdef IZ_STORE_STANDALONE
-            store->apps[i].package.kind != PACKAGE_IZM &&
-#endif
-            (strcmp(store->apps[i].package.id, "iz2s-cheese") ||
-#ifdef IZ_STORE_STANDALONE
-             store->apps[i].package.kind == PACKAGE_NRO) &&
-#else
-             store->apps[i].package.kind == PACKAGE_IZM) &&
-#endif
-            selected_filter(view->filter, &store->apps[i]) &&
+static void select_rows(View *view, const Store *store) {
+    view->count=0;
+    if (view->visible_capacity<store->count) return;
+    for (unsigned i=0;i<store->count;++i)
+        if (compatible_app(&store->apps[i]) && selected_filter(view,&store->apps[i]) &&
             search_matches(&store->apps[i].package, view->search)) view->visible[view->count++] = i;
     if (view->cursor >= view->count) view->cursor = view->count ? view->count-1 : 0;
     if (!view->count && !settings_screen(view->screen) && view->screen != ABOUT &&
         view->screen != DOWNLOADS) view->screen = CATALOG;
+}
+
+void view_filter(View *view, const Store *store) {
+    char active[sizeof ((Category *)0)->name], origin[sizeof active];
+    strcpy(active,filter_name(view,view->filter));
+    strcpy(origin,filter_name(view,view->search_origin_filter));
+    if (view->visible_capacity < store->count) {
+        unsigned *next = malloc((size_t)store->count * (sizeof *next+sizeof(Category)));
+        if (!next) {
+            view->count=view->cursor=0;
+            view->failure=true;
+            snprintf(view->message,sizeof view->message,"Not enough memory to display catalog.");
+            return;
+        }
+        free(view->visible);
+        view->visible=next;
+        view->visible_capacity=store->count;
+        view->categories=(Category *)(next+store->count);
+    }
+    collect_categories(view,store);
+    view->filter=restore_filter(view,view->filter,active);
+    view->search_origin_filter=restore_filter(view,view->search_origin_filter,origin);
+    select_rows(view,store);
 }
 
 static void open_catalogs(View *view) {
@@ -1646,9 +1771,10 @@ Command view_input(View *view, const Store *store, unsigned buttons) {
     if (!store->count) return NO_JOB;
     if (buttons & BTN_ZR) return EDIT_SEARCH;
     if (buttons & (BTN_L | BTN_R)) {
-        view->filter = (view->filter + (buttons & BTN_R ? 1 : FILTERS-1)) % FILTERS;
+        unsigned total=PINNED_FILTERS+view->category_count;
+        view->filter = (view->filter + (buttons & BTN_R ? 1 : total-1)) % total;
         view->cursor = 0;
-        view_filter(view,store);
+        select_rows(view,store);
     }
     if ((buttons & BTN_UP) && view->cursor >= PAGE_SIZE) view->cursor -= PAGE_SIZE;
     if (buttons & BTN_DOWN) {
@@ -1808,11 +1934,11 @@ Command view_touch(View *view, const Store *store, int x, int y) {
         }
         if (hit(x,y,left,WELCOME_ACTION_Y,WELCOME_CATALOGS_W,46)) return view_input(view,store,BTN_X);
     }
-    if (store->count && hit(x,y,14,RAIL_ROW_Y,rail-22,FILTERS*RAIL_ROW_STEP) &&
+    if (store->count && hit(x,y,14,RAIL_ROW_Y,rail-22,rail_rows(view)*RAIL_ROW_STEP) &&
         (y-RAIL_ROW_Y)%RAIL_ROW_STEP < RAIL_ROW_H) {
-        view->filter = (unsigned)(y-RAIL_ROW_Y)/RAIL_ROW_STEP;
+        view->filter = rail_filter(view,(unsigned)(y-RAIL_ROW_Y)/RAIL_ROW_STEP);
         view->cursor = 0;
-        view_filter(view,store);
+        select_rows(view,store);
     }
     if (hit(x,y,398,654,202,66)) return view_input(view,store,BTN_Y);
     unsigned start = view->cursor / PAGE_SIZE * PAGE_SIZE;

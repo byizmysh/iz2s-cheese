@@ -230,7 +230,9 @@ static void test_queue(Entry entry, IzNativeApp *app) {
     complete_worker(entry,app);
     assert(creates==started+3 && install_attempts==3 && !strcmp(attempted[2],"queue-d"));
     complete_worker(entry,app);
-    assert(creates==started+3 && install_attempts==3);
+    assert(creates==started+4 && install_attempts==3);
+    complete_worker(entry,app); /* Deep verification follows the fast catalog pass. */
+    assert(creates==started+4 && install_attempts==3);
     assert(!exit_requests);
     press(entry,app,PLUS);
     assert(exit_requests==1);

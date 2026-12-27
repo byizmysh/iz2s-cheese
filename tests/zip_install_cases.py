@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
@@ -27,9 +28,12 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         return f'app\tdemo\t{kind}\t{version}\tDemo\tAuthor\tTools\tTest.\n'
 
     def zip_rows(version, exe=nro):
-        data = archive.read_bytes()
+        digest = hashlib.sha256()
+        with archive.open('rb') as f:
+            for chunk in iter(lambda: f.read(1024*1024), b''):
+                digest.update(chunk)
         return (app('nro-zip', version) + f'file\t{len(exe)}\t{sha(exe)}\tlauncher.nro\n'
-                + f'zip\t{len(data)}\t{sha(data)}\t{member}\n' + f'github\t{base}bundle.zip\n')
+                + f'zip\t{archive.stat().st_size}\t{digest.hexdigest()}\t{member}\n' + f'github\t{base}bundle.zip\n')
 
     def direct_rows(version, exe):
         (release / 'demo.nro').write_bytes(exe)
@@ -144,10 +148,10 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         fields = good.splitlines()
         i = next(i for i, row in enumerate(fields) if row.startswith(kind+'\t'))
         values = fields[i].split('\t')
-        for size in (512*1024*1024, 512*1024*1024+1):
+        for size in (0, 512*1024*1024, 512*1024*1024+1, 1363198599, 2**32-1, 2**32, 10**10):
             values[1] = str(size)
             fields[i] = '\t'.join(values)
-            fetch('\n'.join(fields)+'\n', code=int(size > 512*1024*1024))
+            fetch('\n'.join(fields)+'\n', code=int(not 0 < size < 2**32))
     # Switching distribution format keeps the existing receipt and user data consistent.
     fetch(direct_rows('4',nro))
     assert run('updates').strip() == 'demo'
@@ -306,6 +310,66 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
     assert not flat.exists() and not (sd/'switch/player/data/file').exists()
     assert not flat_map.exists()
 
+    # Some writers use a 64-bit offset for a small NRO after large assets.
+    # Lower the threshold to reproduce that layout on every test run.
+    member='switch/player/player.nro'
+    with patch('zipfile.ZIP64_LIMIT',len(nro)*2), ZipFile(archive,'w') as z:
+        z.writestr('switch/player/disk.000',bytes(len(nro)))
+        z.writestr('switch/player/disk.001',bytes(len(nro)))
+        z.writestr(member,nro)
+    fetch(zip_rows('12.1'))
+    run('install','demo')
+    assert (sd/'switch/player/player.nro').read_bytes()==nro
+    run('remove','demo')
+    clean()
+
+    # NS2x releases include notices and preview images beside switch/.
+    member='switch/player/player.nro'
+    with ZipFile(archive,'w') as z:
+        z.writestr(member,nro)
+        z.writestr('licenses/freetype-FTL.txt',b'license')
+        z.writestr('licenses/mesa.rst',b'notice')
+        z.writestr('assets/GLideN64-LICENSE.txt',b'terms')
+        z.writestr('assets/CHEATS-NOTICE.txt',b'terms')
+        z.writestr('previews/main.png',b'preview')
+    fetch(zip_rows('13'))
+    run('install','demo')
+    notice=live/'notices/licenses/freetype-FTL.txt'
+    assert notice.read_bytes()==b'license'
+    assert (live/'notices/assets/CHEATS-NOTICE.txt').read_bytes()==b'terms'
+    assert not (sd/'previews/main.png').exists() and not (sd/'licenses/freetype-FTL.txt').exists()
+    run('remove','demo')
+    assert not notice.exists()
+    for bad in ('licenses/extra.nro','assets/anything.bin','previews/tool.exe','switch/other/app.nro'):
+        with ZipFile(archive,'w') as z:
+            z.writestr(member,nro)
+            z.writestr(bad,b'unrelated')
+        fetch(zip_rows('13'))
+        run('raw-install','demo',code=1)
+        assert not (sd/bad).exists()
+        clean()
+
+    # Steamgrator-style SD subtree. A shorthand must never pick an arbitrary platform.
+    member='sdcard/switch/player/player.nro'
+    for wrapper in ('','Player-1.2/'):
+        with ZipFile(archive,'w') as z:
+            z.writestr(wrapper+member,nro)
+            z.writestr(wrapper+'sdcard/player/wine/helper.nro',b'resource')
+            z.writestr(wrapper+'pc/proxy.exe',b'pc')
+            z.writestr(wrapper+'licenses/host.txt',b'host')
+        fetch(zip_rows('13'))
+        run('install','demo')
+        assert (sd/'switch/player/player.nro').read_bytes()==nro
+        assert (sd/'player/wine/helper.nro').read_bytes()==b'resource'
+        assert not (sd/'pc/proxy.exe').exists() and not (live/'notices/licenses/host.txt').exists()
+        run('remove','demo')
+        assert not (sd/'player/wine/helper.nro').exists()
+    with ZipFile(archive,'w') as z:
+        for wrapper in ('one/','two/'): z.writestr(wrapper+member,nro)
+    fetch(zip_rows('13'))
+    assert 'Multiple sdcard' in run('raw-install','demo',code=1)
+    assert not (sd/'switch/player/player.nro').exists()
+
     # Simulate a 0.9.x receipt. A switch/ path used to install beside the
     # receipt. An unchanged build stays installed and remains removable.
     member='switch/demo/demo.nro'
@@ -371,20 +435,40 @@ def verify(run, source, release, url, nro, install_root, standalone, settings_di
         with ZipFile(archive,'w',compression=ZIP_DEFLATED,compresslevel=1) as z:
             z.writestr(member,nro)
             with z.open('large.dat','w') as asset:
-                for _ in range(512):
+                for _ in range(1024):
                     asset.write(chunk)
         fetch(zip_rows('7'))
         run('install','demo')
-        assert (live/'large.dat').stat().st_size == 536870912
+        assert (live/'large.dat').stat().st_size == 1073741824
         run('remove','demo')
         assert not (live/'large.dat').exists()
         with ZipFile(archive,'w',compression=ZIP_DEFLATED,compresslevel=1) as z:
             z.writestr(member,nro)
             with z.open('oversize.dat','w') as asset:
-                for _ in range(512):
+                for _ in range(1024):
                     asset.write(chunk)
                 asset.write(b'x')
         fetch(zip_rows('8'))
-        assert '512 MiB' in run('raw-install','demo',code=1)
+        run('install','demo')
+        assert (live/'oversize.dat').stat().st_size == 1073741825
+        run('remove','demo')
         assert not active.exists() and not (live/'oversize.dat').exists()
         clean()
+        if os.environ['IZ_STORE_TEST_LARGE_ZIP']=='2':
+            # Exercise a real >2 GiB archive, with the executable and central
+            # directory past the signed 32-bit boundary. Needs 6+ GiB free.
+            with ZipFile(archive,'w') as z:
+                for name in ('root.000','root.001'):
+                    with z.open(name,'w') as asset:
+                        for _ in range(1024):
+                            asset.write(chunk)
+                z.writestr(member,nro)
+            assert archive.stat().st_size > 2**31
+            fetch(zip_rows('9'))
+            run('install','demo')
+            assert active.read_bytes()==nro
+            for name in ('root.000','root.001'):
+                assert (live/name).stat().st_size==2**30
+            run('remove','demo')
+            assert not any((live/name).exists() for name in ('root.000','root.001',member))
+            clean()

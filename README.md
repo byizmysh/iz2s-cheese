@@ -32,7 +32,7 @@ Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/d
 
 Cheese checks its official GitHub release on startup when it runs from the standard SD path. When an update is available, it appears under **Updates**. You can also check from **Settings → Check for Cheese updates**. To upgrade from an earlier build that does not recognize the 1.0 tag, replace the NRO at its existing path once.
 
-Cheese 0.9.6 reads the same **IZSTORE4** catalog. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserves the NRO filename and installs matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
+Cheese 1.0 reads the same **IZSTORE4** catalogs as 0.9.6. For ZIP releases with a `switch/` folder, Cheese recognizes the SD layout, preserves the NRO filename and installs matching app resources. Older installations keep their folder when the updated package still fits there. See the [ZIP examples](docs/catalog-format.md#automatic-zip-layouts-in-izstore4).
 
 ## Browse apps and choose catalogs
 
@@ -42,11 +42,13 @@ Press **+** from any Cheese screen to return to the launcher. If a download is a
 
 Press **ZR** or tap **Search** to find an app by name, publisher or catalog ID across enabled catalogs. Choose a sidebar category to narrow the results. Press **B** to clear the search and return to the category and app you were browsing. **ZL** switches between the full sidebar and the compact icon view.
 
+The sidebar always shows **All apps**, **Installed** and **Updates**. Below them, Cheese lists categories used by compatible apps in enabled catalogs. Use **L/R** to cycle through every category or tap **More** (•••) to see the next group.
+
 Press **X → Catalogs** from the app list to manage sources. In Catalogs, **X** adds a URL, **A** toggles the selected source, **ZL** enables only that source, and **Y** edits a custom URL. Press **B** to save all changes and reload once. Press **−** or tap **Discard** to restore the previous selection, including after an SD write error. To remove a custom source, press **R** and confirm its name. Cheese saves up to eight URLs, including the community catalog, plus the SD card source.
 
 Pasting the Switch 2 Homebrew Catalog repository URL opens the same feed as **Open community catalog**. Other GitHub repository URLs use `main/catalog/catalog.tsv`. A link to a specific TSV selects that file. When upgrading, Cheese switches the enabled community catalog to IZSTORE4 after the first successful download. If the device is offline, it can still show the previous cache. Other saved catalog addresses and enabled states carry over. A previous SD-only configuration keeps its saved URLs available in the list with their switches off.
 
-Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Check updates** in the catalog to check for app updates and keep the selected app in focus. If a download is in progress, the check runs after all queued installs finish. Each URL has its own offline cache. Cheese opens it first and checks for updates in the background. When two sources list the same build type from the same repository, Cheese prefers the newer numbered version. Open the app and press **Y → Switch source** to choose another listed source for this session.
+Cheese combines enabled sources and reads thumbnails from `artwork.bin` alongside each TSV. Press **Y → Check updates** in the catalog to check for app updates and keep the selected app in focus. If a download is in progress, the check runs after all queued installs finish. Each URL has its own offline cache. Cheese opens cached entries first. After a refresh, you can browse the new list while Cheese loads artwork and verifies installed files in the background. Installation status can change as verification finishes. When two sources list the same build type from the same repository, Cheese prefers the newer numbered version. Open the app and press **Y → Switch source** to choose another listed source for this session.
 
 The NRO release shows one card for each app with a compatible NRO or ZIP build.
 
@@ -88,7 +90,7 @@ If you are switching from the IZA edition, install the NRO manually once. Copy y
 
 - **Cheese NRO.** The `.nro` contains the program, fonts and icons.
 - **Cheese IZA.** The `.iza` contains the executable, launcher metadata, shaders, fonts and icons. This edition can be built from source for IZ2S Platform.
-- **Other apps** may require game data, BIOS or firmware supplied by the user. Cheese prefers a standalone NRO. For ZIP-only releases, compatible catalogs can install the NRO and its resources together. Each download and each extracted file can be up to 512 MiB. [Catalog format](docs/catalog-format.md#list-a-zip-only-nro-release)
+- **Other apps** may require game data, BIOS or firmware supplied by the user. Cheese prefers a standalone NRO. For ZIP-only releases, compatible catalogs can install the NRO and its resources together. Cheese 1.0 accepts up to 4 GiB minus one byte per download and per extracted file. Leave space for both the ZIP and its extracted contents. [Catalog format](docs/catalog-format.md#list-a-zip-only-nro-release)
 
 Both editions contain their own application code. IZA uses SDK services for networking, TLS, the system keyboard and threads. Catalogs and artwork are published separately.
 

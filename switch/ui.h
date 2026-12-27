@@ -38,7 +38,7 @@ typedef enum { CATALOG, DETAILS, CONFIRM_REMOVE, SETTINGS, CONFIRM_COMPATIBILITY
 typedef enum {
     NO_JOB, REFRESH, INSTALL, LOAD_VERSIONS, INSTALL_VERSION, UPDATE_STORE, REMOVE, EXIT, FETCH_LIST, CHECK_NETWORK,
     STARTUP_CHECK, CANCEL_DOWNLOAD, LOAD_CATALOG, OPEN_CATALOGS, CHECK_STORE_UPDATE,
-    CACHED_START, BACKGROUND_CATALOGS, CYCLE_SOURCE, REMOVE_QUEUED_DOWNLOAD,
+    CACHED_START, BACKGROUND_CATALOGS, VERIFY_INSTALLS, CYCLE_SOURCE, REMOVE_QUEUED_DOWNLOAD,
     AUTO_UPDATE_CHECK, ONLY_CATALOG, APPLY_CATALOGS, ADD_CATALOG, EDIT_CATALOG, TOGGLE_CATALOG, REMOVE_CATALOG, ENABLE_COMMUNITY, EDIT_SEARCH
 } Command;
 enum {
@@ -81,6 +81,11 @@ int install_queue_take(InstallQueue *queue, const Store *store, unsigned *slot);
 void install_queue_finish(Download *job, DownloadState state, const char *message);
 
 typedef struct {
+    unsigned icon;
+    char name[sizeof ((Package *)0)->category];
+} Category;
+
+typedef struct {
     Screen screen;
     Screen catalogs_back, downloads_back;
     InstallQueue downloads;
@@ -93,6 +98,8 @@ typedef struct {
     unsigned catalog_row;
     unsigned *visible;
     size_t visible_capacity;
+    Category *categories; /* shares the visible allocation */
+    unsigned category_count;
     bool busy, failure, compact, inside_iz2s, cancellable, minimized;
     bool update_result, installing_zip, local_zip;
     bool update_from_details, catalogs_dirty, refresh_queued, confirm_exit;
