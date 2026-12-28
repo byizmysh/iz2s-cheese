@@ -1,6 +1,8 @@
 # IZ2S Cheese
 
-A free homebrew hub for Nintendo Switch 2.
+A free homebrew app store for Nintendo Switch 2. Browse catalogs, queue installs and updates, or roll back to an earlier app version.
+
+**[IZ2S Cheese 1.0](https://github.com/byizmysh/iz2s-cheese/releases/tag/v1.0)** brings faster catalog browsing, a version picker and support for larger ZIP packages.
 
 <p>
   <a href="screenshots/catalog.png"><img src="screenshots/catalog.png" width="49%" alt="Emulators catalog with SW2PS2 selected"></a>
@@ -9,7 +11,7 @@ A free homebrew hub for Nintendo Switch 2.
 
 ## Install IZ2S Cheese
 
-GitHub Releases provides the standalone NRO build for Switch 2 homebrew launchers, including [IZ2S Platform](https://github.com/byizmysh/IZ2S-Platform) and [kaiHEN](https://github.com/ouncebrew/kaihen).
+Cheese runs on [IZ2S Platform](https://github.com/byizmysh/IZ2S-Platform) and [kaiHEN](https://github.com/ouncebrew/kaihen). Both downloads contain the same standalone NRO.
 
 > [!IMPORTANT]
 > **Restrict the console's internet access before using online homebrew, while keeping local LAN access available for PC Link and FTP.** Configure and verify the restrictions before connecting the console to the internet.
@@ -28,7 +30,16 @@ GitHub Releases provides the standalone NRO build for Switch 2 homebrew launcher
 >
 > **Alternative: [90DNS](https://gitlab.com/a/90dns).** It filters Nintendo domains, but **does not block all internet traffic** and is not a GitHub-only firewall. Follow its console setup and testing instructions, including disabling IPv6 on Switch 2.
 
-Copy [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) to `/switch/iz2s-cheese/iz2s-cheese.nro` and open **IZ2S Cheese** from the console's homebrew menu. By default, Cheese installs apps at `/switch/<id>/<id>.nro`.
+Close Cheese before upgrading. Choose one download for your microSD card.
+
+| Download | Installation |
+| --- | --- |
+| [iz2s-cheese.zip](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.zip) | Extract the archive to the root of the card. It includes the `switch/iz2s-cheese/` folder. |
+| [iz2s-cheese.nro](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/iz2s-cheese.nro) | Copy the file to `/switch/iz2s-cheese/iz2s-cheese.nro`. |
+
+You can verify either download against [SHA256SUMS.txt](https://github.com/byizmysh/iz2s-cheese/releases/latest/download/SHA256SUMS.txt).
+
+Open **IZ2S Cheese** from the console's homebrew menu. Upgrades keep your settings and catalogs. By default, Cheese installs apps at `/switch/<id>/<id>.nro`.
 
 Cheese checks its official GitHub release on startup when it runs from the standard SD path. When an update is available, it appears under **Updates**. You can also check from **Settings → Check for Cheese updates**. To upgrade from an earlier build that does not recognize the 1.0 tag, replace the NRO at its existing path once.
 
