@@ -9,6 +9,23 @@ A free homebrew app store for Nintendo Switch 2. Browse catalogs, queue installs
   <a href="screenshots/app-details.png"><img src="screenshots/app-details.png" width="49%" alt="IZtwiNS2 app details in IZ2S Cheese"></a>
 </p>
 
+<p align="center">
+  ☕ <strong>If you like my work, you can buy me a coffee.</strong> Thank you for your support!
+</p>
+
+<p align="center">
+  <img src=".github/support.png" width="740" alt="Donation QR codes for USDT (TRC-20), DOGE, ETH and BTC">
+</p>
+
+<p align="center">
+  <strong>USDT TRC-20:</strong> <code>TXsLnDZqmFHopHpwuuboubTQwfdQDmEyQt</code><br>
+  <strong>DOGE:</strong> <code>D7fGmiXNNKNYi9J3aV3tyAfzk78Dz9zGbd</code><br>
+  <strong>ETH:</strong> <code>0xaFE5B930ED9C233aBaEeFD7F08b5eD95041D6033</code><br>
+  <strong>BTC:</strong> <code>bc1qyrudksxgh7r6va5r26ee9gnpqlemmz06peeq84</code>
+</p>
+
+---
+
 ## Install IZ2S Cheese
 
 Cheese runs on [IZ2S Platform](https://github.com/byizmysh/IZ2S-Platform) and [kaiHEN](https://github.com/ouncebrew/kaihen). Both downloads contain the same standalone NRO.
